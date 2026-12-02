@@ -643,6 +643,8 @@ export const api = {
       `/api/projects/${pid}/history/${ref}/reapply`, json({ to, force, by })),
   /** An approved correction: the cells it changed and the results that differ between the two versions. */
   correctionDiff: (pid: string, ref: string) => call<CompareResult>(`/api/projects/${pid}/history/${ref}/diff`),
+  versionDiff: (pid: string, wid: string, against: string) =>
+    call<CompareResult>(`/api/projects/${pid}/versions/${wid}/diff?against=${encodeURIComponent(against)}`),
   versionInfo: (pid: string, wid: string) => call<VersionInfo>(`/api/projects/${pid}/versions/${wid}`),
   recordExportUrl: (pid: string, ref: string) => `${BASE}/api/projects/${pid}/history/${ref}/export`,
   propose: (pid: string, body: { workbook: string; edits?: Record<string, string>; from_scenario?: string; reason: string; by?: string }) =>

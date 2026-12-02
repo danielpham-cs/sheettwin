@@ -2,7 +2,7 @@
 
 import {
   Bot, Check, ChevronDown, ChevronRight, CircleAlert, Download, FlaskConical, GitBranch, GitCompare, History, Loader2,
-  Pencil, Play, RefreshCw, RotateCcw, Save, Search, ShieldCheck, Target, Undo2, Waypoints, X,
+  List, Pencil, Play, RefreshCw, RotateCcw, Save, Search, ShieldCheck, Target, Undo2, Waypoints, X,
 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useCallback, useEffect, useId, useMemo, useState } from "react";
@@ -11,6 +11,7 @@ import {
   type ScenarioResult, type SensitivityResult, type TwinCheck, type VersionInfo, type Workbook,
 } from "@/lib/api";
 import { useDialogFocus } from "@/lib/dialog-focus";
+import { type GraphEdge, type GraphNode, layoutHistory } from "@/lib/historyGraph";
 import { useI18n } from "@/lib/i18n";
 
 export type TwinTab = "verify" | "whatif" | "sensitivity" | "goal" | "history";
@@ -887,6 +888,11 @@ function HistoryTab({ pid, wid, versions, latest, by, openRef, onOpened, onOpenC
   const [kind, setKind] = useState<string | null>(null);
   const [onlyFile, setOnlyFile] = useState(true);
   const [open, setOpen] = useState<string | null>(null);
+  const [sel, setSel] = useState<string | null>(null);
+  const [view, setView] = useState<"tree" | "list">(() => {
+    try { return localStorage.getItem(VIEW_KEY) === "list" ? "list" : "tree"; } catch { return "tree"; }
+  });
+  const pickView = (v: "tree" | "list") => { setView(v); try { localStorage.setItem(VIEW_KEY, v); } catch { /* private mode */ } };
   const [comparing, setComparing] = useState<HistoryRecord | null>(null);
   const [reloads, setReloads] = useState(0);
   const fileIds = useMemo(() => new Set(versions.map((v) => v.id)), [versions]);
@@ -902,7 +908,7 @@ function HistoryTab({ pid, wid, versions, latest, by, openRef, onOpened, onOpenC
   const [seenRef, setSeenRef] = useState<string | null>(null);
   if (openRef !== seenRef) {
     setSeenRef(openRef);
-    if (openRef) { setOpen(openRef); setOnlyFile(false); setKind(null); }
+    if (openRef) { setOpen(openRef); setSel(`r:${openRef}`); setOnlyFile(false); setKind(null); }
   }
   useEffect(() => {
     if (openRef) onOpened?.();
@@ -917,10 +923,9 @@ function HistoryTab({ pid, wid, versions, latest, by, openRef, onOpened, onOpenC
     !kind || (kind === "corrections" ? !ANALYSES.has(r.kind) : kind === "pending" ? r.status === "pending" : r.kind === kind);
   const shown = records.filter((r) => matches(r) && (!onlyFile || fileIds.has(r.workbook) || r.ref === open));
   const kinds = ["pending", "scenario", "sensitivity", "goal_seek", "corrections"];
-
-  return (
-    <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_18rem]">
-      <section className="min-w-0">
+  const fileRecords = records.filter((r) => fileIds.has(r.workbook));
+  const toolbar = (
+    <>
         {pending.length > 0 && kind !== "pending" && (
           <button onClick={() => setKind("pending")}
             className={`mb-3 flex w-full items-center gap-2 rounded-md bg-amber-400/[0.08] px-3 py-2 text-left text-sm text-amber-100 ring-1 ring-amber-300/25 transition hover:bg-amber-400/[0.14] ${focus}`}>
@@ -928,17 +933,53 @@ function HistoryTab({ pid, wid, versions, latest, by, openRef, onOpened, onOpenC
           </button>
         )}
         <div className="flex flex-wrap items-center gap-1.5" role="group">
+          <div role="radiogroup" aria-label={h.tree.viewLabel} className="mr-1.5 flex rounded-md bg-white/[0.04] p-0.5 ring-1 ring-white/10">
+            {(["tree", "list"] as const).map((v) => {
+              const I = v === "tree" ? GitBranch : List;
+              return (
+                <button key={v} role="radio" aria-checked={view === v} onClick={() => pickView(v)}
+                  className={`flex items-center gap-1 rounded px-2 py-1 text-xs transition ${focus} ${view === v ? "bg-blue-600 text-snow shadow-sm" : "text-zinc-300 hover:text-white"}`}>
+                  <I className="size-3.5" />{h.tree.view[v]}
+                </button>
+              );
+            })}
+          </div>
           {[null, ...kinds].map((k) => (
             <button key={k ?? "all"} onClick={() => setKind(k)} aria-pressed={kind === k}
               className={`rounded-full border px-2.5 py-1 text-xs transition ${focus} ${kind === k ? "border-blue-400/50 bg-blue-500/15 text-white" : "border-white/10 text-zinc-300 hover:border-white/20 hover:bg-white/5 hover:text-white"}`}>
               {k === null ? h.all : k === "pending" ? `${h.states.pending}${pending.length ? ` ${pending.length}` : ""}` : k === "corrections" ? h.kinds.correction : h.kinds[k]}
             </button>
           ))}
-          <label className="ml-auto flex cursor-pointer items-center gap-1.5 text-xs text-zinc-400 hover:text-zinc-200">
-            <input type="checkbox" checked={onlyFile} onChange={(e) => setOnlyFile(e.target.checked)} className="accent-blue-500" />{h.thisFile}
-          </label>
+          {view === "list" && (
+            <label className="ml-auto flex cursor-pointer items-center gap-1.5 text-xs text-zinc-400 hover:text-zinc-200">
+              <input type="checkbox" checked={onlyFile} onChange={(e) => setOnlyFile(e.target.checked)} className="accent-blue-500" />{h.thisFile}
+            </label>
+          )}
         </div>
         <ErrorLine text={error} />
+    </>
+  );
+  const comparePicker = (
+    <ComparePicker pid={pid} base={comparing} records={records} fileIds={fileIds} versionOf={versionOf}
+      onClose={() => setComparing(null)} onOpenCell={onOpenCell} />
+  );
+
+  if (view === "tree") {
+    return (
+      <div className="space-y-3">
+        <div>{toolbar}</div>
+        <HistoryTree pid={pid} wid={wid} versions={versions} latest={latest} by={by} records={fileRecords} allRecords={records}
+          matches={matches} sel={sel} onSelect={setSel} onCompareRecord={setComparing} onContinue={onContinue}
+          onOpenCell={onOpenCell} onChanged={changed} onNewVersion={onNewVersion} />
+        {comparePicker}
+      </div>
+    );
+  }
+
+  return (
+    <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_18rem]">
+      <section className="min-w-0">
+        {toolbar}
 
         {shown.length === 0 ? (
           <p className="mt-8 text-center text-sm text-zinc-500">{h.empty}</p>
@@ -956,8 +997,7 @@ function HistoryTab({ pid, wid, versions, latest, by, openRef, onOpened, onOpenC
 
       <VersionsPanel pid={pid} wid={wid} versions={versions} latest={latest} by={by} onChanged={changed} onOpen={onNewVersion}
         onOpenCell={onOpenCell} onOpenRecord={(ref) => { setOpen(ref); setOnlyFile(false); setKind(null); }} />
-      <ComparePicker pid={pid} base={comparing} records={records} fileIds={fileIds} versionOf={versionOf}
-        onClose={() => setComparing(null)} onOpenCell={onOpenCell} />
+      {comparePicker}
     </div>
   );
 }
@@ -1322,6 +1362,254 @@ function CompareBody({ data, onOpenCell, inputsTitle }: { data: CompareResult; o
   );
 }
 
+/* ------------------------------------------------------------------------------------------------------------------ */
+/* The history as a git-style tree                                                                                    */
+
+const VIEW_KEY = "sheettwin.historyView";
+const ROW_H = 40;
+const LANE_W = 16;
+const GPAD = 14;
+const LANE_COLORS = ["#60a5fa", "#a78bfa", "#2dd4bf", "#f472b6", "#fbbf24", "#818cf8", "#fb923c", "#4ade80"];
+const laneColor = (lane: number) => LANE_COLORS[lane % LANE_COLORS.length];
+const CLOSED = new Set(["rejected", "withdrawn"]);
+const gx = (lane: number) => GPAD + lane * LANE_W;
+const gy = (row: number) => row * ROW_H + ROW_H / 2;
+
+/** One edge of the graph as an SVG path: straight on its lane, curving out of the lane it forks from, or into the
+ * main line where a change merges. `from` is always the older (lower) end. */
+function edgePath(e: GraphEdge): string {
+  const x1 = gx(e.from.lane), y1 = gy(e.from.row), x2 = gx(e.to.lane), y2 = gy(e.to.row);
+  if (x1 === x2) return `M${x1} ${y1}V${y2}`;
+  if (e.kind === "merge") {
+    const yc = y2 + ROW_H * 0.8;
+    return `M${x1} ${y1}V${yc}C${x1} ${y2 + ROW_H * 0.35} ${x2} ${y2 + ROW_H * 0.45} ${x2} ${y2}`;
+  }
+  const yc = y1 - ROW_H * 0.8;
+  return `M${x1} ${y1}C${x1} ${y1 - ROW_H * 0.45} ${x2} ${y1 - ROW_H * 0.35} ${x2} ${yc}V${y2}`;
+}
+
+/** A node's mark: a ringed dot for a version (filled for the current one), a dot for an analysis, a diamond for a
+ * change (hollow while pending, filled once applied, grey and crossed when rejected or withdrawn). */
+function NodeMark({ n, latestId, selected }: { n: GraphNode; latestId?: string; selected: boolean }) {
+  const x = gx(n.lane), y = gy(n.row);
+  const halo = selected && <circle cx={x} cy={y} r={10} fill="none" stroke="#60a5fa" strokeOpacity={0.55} strokeWidth={2} />;
+  if (n.version) {
+    const head = n.version.id === latestId;
+    return <g>{halo}<circle cx={x} cy={y} r={6.5} strokeWidth={2.5} stroke={laneColor(0)} className={head ? "" : "fill-surface"} fill={head ? laneColor(0) : undefined} /></g>;
+  }
+  const r = n.record!;
+  if (ANALYSES.has(r.kind)) return <g>{halo}<circle cx={x} cy={y} r={4.5} fill={laneColor(n.lane)} /></g>;
+  const d = 5.5;
+  const diamond = `M${x} ${y - d}L${x + d} ${y}L${x} ${y + d}L${x - d} ${y}Z`;
+  if (r.status === "pending") return <g>{halo}<path d={diamond} className="fill-surface" stroke="#fbbf24" strokeWidth={2} /></g>;
+  if (CLOSED.has(r.status)) {
+    return <g>{halo}<path d={diamond} className="fill-surface" stroke="#71717a" strokeWidth={1.5} />
+      <path d={`M${x - 2.5} ${y - 2.5}L${x + 2.5} ${y + 2.5}M${x + 2.5} ${y - 2.5}L${x - 2.5} ${y + 2.5}`} stroke="#71717a" strokeWidth={1.5} /></g>;
+  }
+  return <g>{halo}<path d={diamond} fill="#34d399" /></g>;
+}
+
+function HistoryTree({ pid, wid, versions, latest, by, records, allRecords, matches, sel, onSelect, onCompareRecord, onContinue,
+  onOpenCell, onChanged, onNewVersion }: {
+  pid: string; wid: string; versions: Workbook[]; latest?: Workbook; by?: string; records: HistoryRecord[]; allRecords: HistoryRecord[];
+  matches: (r: HistoryRecord) => boolean; sel: string | null; onSelect: (key: string | null) => void;
+  onCompareRecord: (r: HistoryRecord) => void; onContinue: (rec: HistoryRecord) => void; onOpenCell: (cell: string) => void;
+  onChanged: () => void; onNewVersion: (id: string) => Promise<void>;
+}) {
+  const { t } = useI18n();
+  const h = t.twin.history;
+  const tt = h.tree;
+  const summarize = useSummary();
+  const graph = useMemo(() => layoutHistory(versions, records), [versions, records]);
+  const byKey = useMemo(() => new Map(graph.nodes.map((n) => [n.key, n])), [graph]);
+  const [hover, setHover] = useState<number | null>(null);
+  const [marked, setMarked] = useState<string[]>([]);
+  const [cmp, setCmp] = useState<{ data?: CompareResult; error?: string; versions: boolean } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [revertTo, setRevertTo] = useState<Workbook | null>(null);
+  const width = GPAD * 2 + (graph.lanes - 1) * LANE_W;
+  const when = (iso: string | null) => iso ? new Date(iso).toLocaleString(t.locale, { dateStyle: "short", timeStyle: "short" }) : "";
+  const short = (iso: string | null) => iso ? new Date(iso).toLocaleString(t.locale, { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
+  const label = (key: string) => {
+    const n = byKey.get(key);
+    return n?.version ? `v${n.version.version}` : key.slice(2);
+  };
+  const toggleMark = (key: string) => setMarked((m) => (m.includes(key) ? m.filter((k) => k !== key) : [...m, key].slice(-2)));
+  const markedNodes = marked.map((k) => byKey.get(k)).filter((n): n is GraphNode => !!n);
+  const bothVersions = markedNodes.length === 2 && markedNodes.every((n) => n.version);
+  const bothAnalyses = markedNodes.length === 2 && markedNodes.every((n) => n.record && ANALYSES.has(n.record.kind));
+  async function compare() {
+    const [a, b] = markedNodes;
+    setBusy(true);
+    try {
+      const data = bothVersions ? await api.versionDiff(pid, a.version!.id, b.version!.id) : await api.compare(pid, a.record!.ref, b.record!.ref);
+      setCmp({ data, versions: bothVersions });
+    } catch (e) {
+      setCmp({ error: (e as Error).message, versions: bothVersions });
+    } finally { setBusy(false); }
+  }
+
+  // Keyboard: up and down move through the rows.
+  function onKey(e: React.KeyboardEvent<HTMLUListElement>) {
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    const focused = (e.target as HTMLElement).closest("[data-row]")?.getAttribute("data-row");
+    const cur = focused != null ? Number(focused) : sel ? byKey.get(sel)?.row ?? -1 : -1;
+    const next = Math.min(graph.nodes.length - 1, Math.max(0, cur + (e.key === "ArrowDown" ? 1 : -1)));
+    const n = graph.nodes[next];
+    if (!n) return;
+    e.preventDefault();
+    onSelect(n.key);
+    (e.currentTarget.querySelector(`[data-row="${next}"]`) as HTMLElement | null)?.focus();
+  }
+
+  const selNode = sel ? byKey.get(sel) : undefined;
+  const selRecord = sel?.startsWith("r:") ? selNode?.record ?? allRecords.find((r) => `r:${r.ref}` === sel) : undefined;
+  const selVersion = selNode?.version;
+
+  return (
+    <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(22rem,30rem)]">
+      <section className={`${card} min-w-0 p-2`}>
+        {marked.length > 0 && (
+          <div className="mb-2 flex flex-wrap items-center gap-2 rounded-md bg-blue-500/[0.08] px-3 py-2 text-xs text-zinc-200 ring-1 ring-blue-400/20">
+            <GitCompare className="size-4 text-blue-300" />
+            <span>{tt.marked(label(marked[0]), marked[1] && label(marked[1]))}</span>
+            <span className="ml-auto flex items-center gap-1.5">
+              {marked.length === 2 && <Action tone="primary" icon={GitCompare} label={tt.compare} busy={busy} onClick={compare}
+                why={bothVersions || bothAnalyses ? null : tt.cmpWhy} />}
+              <button onClick={() => setMarked([])} className={btnQuiet}><X className="size-3.5" />{tt.clear}</button>
+            </span>
+          </div>
+        )}
+        {graph.nodes.length === 0 ? (
+          <p className="py-10 text-center text-sm text-zinc-500">{tt.empty}</p>
+        ) : (
+          <div className="relative overflow-x-auto">
+            <ul aria-label={tt.view.tree} onKeyDown={onKey} className="relative" style={{ minWidth: width + 360 }}>
+              {graph.nodes.map((n) => {
+                const r = n.record;
+                const selected = sel === n.key;
+                const dim = !!r && !matches(r);
+                const isMarked = marked.includes(n.key);
+                const Icon = r ? KIND_ICON[r.kind] ?? History : GitBranch;
+                const target = r?.applied_as ? versions.find((v) => v.id === r.applied_as) : undefined;
+                return (
+                  <li key={n.key} className="group relative" style={{ height: ROW_H }}
+                    onMouseEnter={() => setHover(n.chain >= 0 ? n.chain : null)} onMouseLeave={() => setHover(null)}>
+                    <button data-row={n.row} aria-current={selected || undefined} onClick={() => onSelect(selected ? null : n.key)}
+                      title={dim ? tt.dimmed : undefined}
+                      className={`flex h-full w-full items-center gap-2 rounded-md pr-9 text-left transition ${focus} ${selected ? "bg-blue-500/[0.10] ring-1 ring-blue-400/30" : hover !== null && hover === n.chain ? "bg-white/[0.05]" : "hover:bg-white/[0.04]"} ${dim ? "opacity-40" : ""}`}
+                      style={{ paddingLeft: width + 4 }}>
+                      {n.version ? (
+                        <>
+                          <span className="shrink-0 text-sm font-semibold text-zinc-100">v{n.version.version}</span>
+                          <span className="shrink-0 font-mono text-[11px] text-zinc-500">{n.version.id.slice(0, 7)}</span>
+                          {n.version.id === latest?.id && <span className="shrink-0 rounded bg-emerald-400/10 px-1.5 text-[11px] text-emerald-300 ring-1 ring-emerald-400/25">{h.currentVersion}</span>}
+                          {n.version.id === wid && <span className="shrink-0 rounded bg-blue-400/10 px-1.5 text-[11px] text-blue-200 ring-1 ring-blue-400/25">{tt.opened}</span>}
+                          <span className="min-w-0 flex-1" />
+                          <span title={when(n.version.first_uploaded)} className="shrink-0 text-[11px] tabular-nums text-zinc-500">{short(n.version.first_uploaded)}</span>
+                        </>
+                      ) : r && (
+                        <>
+                          <span className="w-9 shrink-0 font-mono text-xs text-zinc-300">{r.ref}</span>
+                          <Icon className="size-3.5 shrink-0" style={{ color: ANALYSES.has(r.kind) ? laneColor(n.lane) : undefined }} />
+                          <span className={`min-w-0 truncate text-sm ${CLOSED.has(r.status) ? "text-zinc-500 line-through decoration-zinc-600" : "text-zinc-100"}`}>{summarize(r)}</span>
+                          {r.source === "agent" && <span title={h.agentNote} className="flex shrink-0 items-center gap-0.5 rounded bg-violet-400/10 px-1.5 text-[11px] text-violet-200 ring-1 ring-violet-300/20"><Bot className="size-3" />AI</span>}
+                          {n.continuesFrom && <span title={tt.continuesTitle(n.continuesFrom.ref)} className="shrink-0 rounded bg-white/5 px-1.5 text-[11px] text-zinc-300 ring-1 ring-white/10">{tt.continues(n.continuesFrom.ref)}</span>}
+                          {r.status !== "recorded" && <Pill status={r.status} label={h.states[r.kind === "edit" ? "applied" : r.status]} title="" />}
+                          {target && <span title={n.mergedInto ? tt.mergedExisting(target.version) : undefined}
+                            className="shrink-0 rounded bg-emerald-400/10 px-1.5 text-[11px] text-emerald-300 ring-1 ring-emerald-400/20">{tt.mergedInto(target.version)}</span>}
+                          <span className="min-w-0 flex-1" />
+                          <span title={`${r.author} · ${when(r.created)}`} className="hidden shrink-0 truncate text-[11px] tabular-nums text-zinc-500 sm:block">{r.author} · {short(r.created)}</span>
+                        </>
+                      )}
+                    </button>
+                    <input type="checkbox" checked={isMarked} onChange={() => toggleMark(n.key)} aria-label={tt.mark(label(n.key))} title={tt.mark(label(n.key))}
+                      className={`absolute right-2.5 top-1/2 size-3.5 -translate-y-1/2 cursor-pointer accent-blue-500 transition ${isMarked || marked.length ? "opacity-100" : "opacity-0 focus:opacity-100 group-hover:opacity-100"}`} />
+                  </li>
+                );
+              })}
+            </ul>
+            <svg aria-hidden width={width} height={graph.nodes.length * ROW_H} className="pointer-events-none absolute left-0 top-0">
+              {graph.edges.map((e, i) => {
+                const end = e.kind === "merge" ? graph.nodes[e.from.row] : graph.nodes[e.to.row];
+                const rec = end?.record;
+                const closed = !!rec && CLOSED.has(rec.status);
+                const faded = hover !== null && hover !== e.chain;
+                return (
+                  <path key={i} d={edgePath(e)} fill="none" stroke={closed ? "#71717a" : laneColor(e.lane)} strokeWidth={e.kind === "main" ? 2.5 : 2}
+                    strokeDasharray={rec?.status === "pending" ? "4 3" : undefined} strokeLinecap="round"
+                    opacity={faded ? 0.25 : closed ? 0.6 : 0.9} />
+                );
+              })}
+              {graph.nodes.map((n) => (
+                <g key={n.key} opacity={(n.record && !matches(n.record)) || (hover !== null && hover !== n.chain && n.chain !== -1) ? 0.35 : 1}>
+                  <NodeMark n={n} latestId={latest?.id} selected={sel === n.key} />
+                </g>
+              ))}
+            </svg>
+          </div>
+        )}
+        <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-white/[0.06] px-2 pt-2 text-[11px] text-zinc-500">
+          {([["version", <circle key="v" cx={7} cy={7} r={4.5} strokeWidth={2} stroke={laneColor(0)} className="fill-surface" />],
+            ["analysis", <circle key="a" cx={7} cy={7} r={4} fill={laneColor(1)} />],
+            ["pending", <path key="p" d="M7 2.5L11.5 7L7 11.5L2.5 7Z" className="fill-surface" stroke="#fbbf24" strokeWidth={1.8} />],
+            ["applied", <path key="ap" d="M7 2.5L11.5 7L7 11.5L2.5 7Z" fill="#34d399" />],
+            ["closed", <path key="c" d="M7 2.5L11.5 7L7 11.5L2.5 7Z" className="fill-surface" stroke="#71717a" strokeWidth={1.5} />]] as const).map(([k, mark]) => (
+            <span key={k} className="flex items-center gap-1.5"><svg width={14} height={14} aria-hidden>{mark}</svg>{tt.legend[k]}</span>
+          ))}
+        </div>
+      </section>
+
+      <aside className="min-w-0 xl:sticky xl:top-4 xl:self-start">
+        {selRecord ? (
+          <div className={`${card} overflow-x-auto p-0`}>
+            <div className="flex items-start gap-2.5 px-4 pb-3 pt-3.5">
+              {(() => { const I = KIND_ICON[selRecord.kind] ?? History; return <I className="mt-0.5 size-4 shrink-0 text-blue-300" />; })()}
+              <div className="min-w-0 flex-1">
+                <p className="flex items-center gap-2"><span className="font-mono text-xs text-zinc-300">{selRecord.ref}</span>
+                  <span className="truncate text-sm font-medium text-zinc-100">{summarize(selRecord)}</span></p>
+                <RecordMeta rec={selRecord} version={versions.find((v) => v.id === selRecord.workbook)} />
+              </div>
+              {selRecord.status !== "recorded" && <Pill status={selRecord.status} label={h.states[selRecord.kind === "edit" ? "applied" : selRecord.status]} title="" />}
+            </div>
+            <RecordDetail key={selRecord.ref} pid={pid} rec={selRecord} currentId={wid} latest={latest} versions={versions} by={by}
+              onCompare={() => onCompareRecord(selRecord)} onContinue={onContinue} onOpenCell={onOpenCell} onChanged={onChanged} onNewVersion={onNewVersion} />
+          </div>
+        ) : selVersion ? (
+          <div className={`${card} overflow-x-auto`}>
+            <h3 className="mb-3 flex flex-wrap items-center gap-2 text-sm font-medium text-zinc-100">
+              <GitBranch className="size-4 text-blue-300" />{h.version.title(selVersion.version, selVersion.id.slice(0, 7))}
+              {selVersion.id === latest?.id && <span className="rounded bg-emerald-400/10 px-1.5 text-[11px] font-normal text-emerald-300 ring-1 ring-emerald-400/25">{h.currentVersion}</span>}
+              <span className="ml-auto text-[11px] font-normal text-zinc-500">{when(selVersion.first_uploaded)}</span>
+            </h3>
+            <VersionBody key={selVersion.id} pid={pid} version={selVersion} wid={wid} latest={latest} onOpen={(id) => void onNewVersion(id)}
+              onRevert={setRevertTo} onOpenRecord={(ref) => onSelect(`r:${ref}`)} onOpenCell={onOpenCell} />
+          </div>
+        ) : (
+          <div className={`${card} flex items-center gap-2.5 text-sm text-zinc-400`}>
+            <GitBranch className="size-4 shrink-0 text-zinc-500" />{tt.pick}
+          </div>
+        )}
+      </aside>
+
+      <Modal open={!!cmp} wide onClose={() => setCmp(null)}
+        title={cmp?.data ? h.compareTitle(cmp.data.a.ref, cmp.data.b.ref) : tt.compare}>
+        {cmp?.error && <ErrorLine text={cmp.error} />}
+        {cmp?.data && <CompareBody data={cmp.data} inputsTitle={cmp.versions ? h.version.inputs(cmp.data.n_inputs ?? cmp.data.inputs.length) : undefined}
+          onOpenCell={(c) => { setCmp(null); onOpenCell(c); }} />}
+      </Modal>
+      <ConfirmDialog open={!!revertTo} title={revertTo ? h.revertTitle(revertTo.version) : ""} confirm={h.propose}
+        body={revertTo && latest ? h.revertBody(revertTo.version, latest.version) : null}
+        note={{ placeholder: h.revertReason, required: true }} onClose={() => setRevertTo(null)}
+        onConfirm={async (reason) => {
+          if (!revertTo || !latest) return;
+          const rec = await api.proposeRevert(pid, { workbook: latest.id, to: revertTo.id, reason, by });
+          onChanged(); onSelect(`r:${rec.ref}`);
+        }} />
+    </div>
+  );
+}
+
 /** The file's versions, newest first: each opens what it holds (how it came about, what changed from the one before),
  * with a way to propose bringing an older one back. */
 function VersionsPanel({ pid, wid, versions, latest, by, onChanged, onOpen, onOpenCell, onOpenRecord }: {
@@ -1386,13 +1674,28 @@ function VersionDetail({ pid, version, wid, latest, onClose, onOpen, onRevert, o
   onRevert: (v: Workbook) => void; onOpenRecord: (ref: string) => void; onOpenCell: (cell: string) => void;
 }) {
   const { t } = useI18n();
+  const vt = t.twin.history.version;
+  return (
+    <Modal open={!!version} wide onClose={onClose}
+      title={version ? <>{vt.title(version.version, version.id.slice(0, 7))}<span className="ml-2 font-normal text-zinc-500">{version.first_uploaded ? new Date(version.first_uploaded).toLocaleString(t.locale, { dateStyle: "short", timeStyle: "short" }) : ""}</span></> : ""}>
+      {version && <VersionBody pid={pid} version={version} wid={wid} latest={latest} onOpen={onOpen} onRevert={onRevert}
+        onOpenRecord={onOpenRecord} onOpenCell={onOpenCell} />}
+    </Modal>
+  );
+}
+
+/** What a version holds: how it came about, what changed from the one before, and what can be done with it. */
+function VersionBody({ pid, version, wid, latest, onOpen, onRevert, onOpenRecord, onOpenCell }: {
+  pid: string; version: Workbook; wid: string; latest?: Workbook; onOpen: (id: string) => void;
+  onRevert: (v: Workbook) => void; onOpenRecord: (ref: string) => void; onOpenCell: (cell: string) => void;
+}) {
+  const { t } = useI18n();
   const h = t.twin.history;
   const vt = h.version;
   const m = t.twin.summary;
   const [loaded, setLoaded] = useState<{ id: string; info?: VersionInfo; error?: string } | null>(null);
-  const id = version?.id;
+  const id = version.id;
   useEffect(() => {
-    if (!id) return;
     let live = true;
     api.versionInfo(pid, id).then((info) => live && setLoaded({ id, info }), (e) => live && setLoaded({ id, error: (e as Error).message }));
     return () => { live = false; };
@@ -1409,9 +1712,6 @@ function VersionDetail({ pid, version, wid, latest, onClose, onOpen, onRevert, o
   const d = info?.diff;
   const heading = "mb-1.5 text-[11px] font-medium text-zinc-500";
   return (
-    <Modal open={!!version} wide onClose={onClose}
-      title={version ? <>{vt.title(version.version, version.id.slice(0, 7))}<span className="ml-2 font-normal text-zinc-500">{when(version.first_uploaded)}</span></> : ""}>
-      {version && (
         <div className="space-y-5 text-xs">
           <section>
             <h4 className={heading}>{vt.origin}</h4>
@@ -1467,7 +1767,5 @@ function VersionDetail({ pid, version, wid, latest, onClose, onOpen, onRevert, o
               why={version.id === latest?.id ? h.why.current : null} />
           </div>
         </div>
-      )}
-    </Modal>
   );
 }

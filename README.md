@@ -603,7 +603,12 @@ In the UI, the **Twin** view (分身, in the left rail; a badge counts the corre
 its changes, results and timeline; recompute, export, compare two, continue, apply to the current version; approve,
 reject or withdraw a correction; download a correction's corrected file and compare it with the version before it; and
 the file's versions: each opens how it came about — the records that made it — and what changed from the version before,
-with a proposal to go back to it). Actions that do not apply to a record are shown disabled, with the reason. Who acts is the
+with a proposal to go back to it). Actions that do not apply to a record are shown disabled, with the reason. The history is
+shown as a git-style tree by default (a list view remains): the file's versions form the main line, analyses grow on
+branches from the version they were computed on (continued ones on the same branch), and corrections, reverts and
+direct edits branch off and merge back into the version they became once applied — pending ones stay open, rejected
+and withdrawn ones are greyed out. Selecting a node shows it beside the tree; ticking two versions (or two analyses)
+compares them. Who acts is the
 signed-in account, or the name typed at the top of the view (kept in the browser). A chat answer that made a record
 shows a link to it.
 
@@ -628,6 +633,7 @@ and `propose_correction`, which records a pending correction (`C13`) for the use
 | `GET` | `/api/projects/{pid}/history/{ref}/export` | A copy of the workbook (`.xlsx`) with the record's values typed in |
 | `GET` | `/api/projects/{pid}/history/{ref}/diff` | An applied change: the cells whose contents changed and the results that differ, version before against version after |
 | `GET` | `/api/projects/{pid}/versions/{wid}` | One version: the records that made it (`made_by`) and what changed from the previous version (`diff`) |
+| `GET` | `/api/projects/{pid}/versions/{wid}/diff?against=` | Any two versions of a file compared (the older as `a`) |
 | `POST` | `/api/projects/{pid}/corrections` | `{workbook, edits \| from_scenario, reason, by?}`: a pending proposal |
 | `POST` | `/api/projects/{pid}/corrections/revert` | `{workbook, to, reason, by?}`: propose bringing an older version back |
 | `POST` | `/api/projects/{pid}/history/{ref}/approve` \| `reject` \| `withdraw` | `{by?, note?}`; approving stores the next version (`applied_as`); rejecting needs a note; only the proposer withdraws |
