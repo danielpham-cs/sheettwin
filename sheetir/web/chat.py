@@ -11,6 +11,7 @@ import json
 import re
 import sqlite3
 
+from ..explain import digest
 from ..refs import addr, parse_ref
 from ..store import TRACE_SQL
 
@@ -121,16 +122,40 @@ def _summary(con, m) -> str:
     return f"{head}\n\n{m['summary_table']}\n|---|---|\n{rows}\n\n{m['summary_hint']}"
 
 
+ISSUES = {
+    "zh": {"head": "發現 **{n} 個可能的錯誤**（共 {total} 項）：", "none": "沒有發現可能的錯誤（共 {total} 項值得一看）。",
+           "more": "其他可能的錯誤：", "worth": "**值得一看：**", "item": "{problem} {count} 項（{cells}）",
+           "tail": "「問題」頁面列出了每一項，能自動修正的也附上建議。", "sep": "；", "list_sep": "、", "colon": "："},
+    "en": {"head": "Found **{n} likely mistake{s}** (out of {total} items):", "none":
+           "No likely mistakes found ({total} item{s} worth a look).",
+           "more": "Other likely mistakes: ", "worth": "**Worth a look:** ", "item": "{count} × {problem} ({cells})",
+           "tail": "The **Issues** view lists every item, with a suggested fix where there is one.", "sep": "; ",
+           "list_sep": ", ", "colon": ": "},
+}
+
+
 def _issues(con, m) -> str:
-    rows = _rows(con, f"SELECT i.cell_id, i.kind, i.severity, i.detail FROM issues i ORDER BY {_SEV}, kind LIMIT 30")
-    if not rows:
+    """The likely mistakes explained in plain words (sheetir.explain.digest), then what else is worth a look."""
+    lang = "en" if m is MSG["en"] else "zh"
+    d, t = digest(con, lang), ISSUES[lang]
+    if not d["issues_total"]:
         return m["no_issues"]
-    total = con.execute("SELECT COUNT(*) FROM issues").fetchone()[0]
-    lines = [m["issues_head"].format(total=total) + (m["issues_more"] if total > 30 else "") + m["colon"] + "\n",
-             m["issues_table"], "|---|---|---|---|"]
-    lines += [f"| {m['sev'].get(r['severity'], r['severity'])} | `{r['cell_id'] or '—'}` | {r['kind']} | "
-              f"{(r['detail'] or '').replace('|', '/')} |" for r in rows]
-    return "\n".join(lines)
+    n, total = d["likely_mistakes_total"], d["issues_total"]
+    plural = {"s": "" if n == 1 else "s"} if n else {"s": "" if total == 1 else "s"}
+    out = [t["head"].format(n=n, total=total, **plural) if n else t["none"].format(total=total, **plural), ""]
+    gap = " " if lang == "en" else ""
+    for i, x in enumerate(d["likely_mistakes"], 1):
+        said = gap.join(s for s in (x["explanation"], x["fix"], x["affects"]) if s)
+        out.append(f"{i}. **{x['problem']}** · `{x['cell']}`{t['colon']}{said}")
+    if d["more_likely_mistakes"]:
+        out += ["", t["more"] + t["list_sep"].join(f"`{x['cell']}` ({x['problem']})" for x in d["more_likely_mistakes"])]
+    if d["worth_a_look"]:
+        items = [t["item"].format(problem=w["problem"], count=w["count"],
+                                  cells=t["list_sep"].join(f"`{c}`" for c in w["cells"][:3])
+                                  + ("…" if w["count"] > 3 else "")) for w in d["worth_a_look"]]
+        out += ["", t["worth"] + t["sep"].join(items)]
+    out += ["", t["tail"]]
+    return "\n".join(out)
 
 
 def _params(con, m) -> str:

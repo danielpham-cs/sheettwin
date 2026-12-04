@@ -2,9 +2,10 @@
 
 import { Eye, ListChecks, Loader2, Wand2 } from "lucide-react";
 import { useEffect, useState } from "react";
-import type { ResolveTarget } from "@/components/ResolveDialog";
+import { IssueGrid } from "@/components/IssueGrid";
+import { TechnicalDetail, type ResolveTarget } from "@/components/ResolveDialog";
 import { api, type ResolveData } from "@/lib/api";
-import { useI18n } from "@/lib/i18n";
+import { kindTitle, useI18n } from "@/lib/i18n";
 
 const ORDER = { high: 0, medium: 1, low: 2 } as Record<string, number>;
 const DOT = { high: "bg-rose-400", medium: "bg-amber-300", low: "bg-zinc-500" } as Record<string, string>;
@@ -19,7 +20,7 @@ type Props = {
 
 /** Every open issue, most severe first, each with a way to resolve it; and the issues the user ignored. */
 export function IssuesView({ workbookId, reloads, onResolve, onOpenCell, onChanged }: Props) {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const s = t.issues;
   const [data, setData] = useState<ResolveData | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -76,7 +77,7 @@ export function IssuesView({ workbookId, reloads, onResolve, onOpenCell, onChang
                 <span className={`mt-1.5 size-2 shrink-0 rounded-full ${DOT[i.severity]}`} title={s.severity[i.severity]} />
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                    <span className="text-sm font-medium text-zinc-100">{i.kind.replace(/_/g, " ")}</span>
+                    <span className="text-sm font-medium text-zinc-100">{kindTitle(t, i.kind)}</span>
                     <button onClick={() => onOpenCell(i.cell)} className="-my-1 py-1 font-mono text-xs text-blue-300 hover:underline">{i.cell}</button>
                     {i.recommendation && (
                       <span className="flex items-center gap-1 rounded-full bg-emerald-400/10 px-2 py-0.5 text-xs text-emerald-300 ring-1 ring-emerald-400/20">
@@ -84,8 +85,10 @@ export function IssuesView({ workbookId, reloads, onResolve, onOpenCell, onChang
                       </span>
                     )}
                   </div>
-                  <p className="mt-0.5 text-xs text-zinc-400">{t.issueHelp[i.kind] ?? ""}</p>
-                  <p className="mt-1 break-all font-mono text-xs text-zinc-500">{i.detail}</p>
+                  <p className="mt-1 text-[13px] leading-relaxed text-zinc-300">{i.explain?.[lang]?.text ?? t.issueHelp[i.kind] ?? ""}</p>
+                  {i.explain?.[lang]?.impact && <p className="mt-0.5 text-xs text-zinc-500">{i.explain[lang].impact}</p>}
+                  {i.grid && <IssueGrid grid={i.grid} />}
+                  <TechnicalDetail label={s.technical} detail={i.detail} />
                 </div>
                 <button onClick={() => onResolve({ cell: i.cell, kind: i.kind, detail: i.detail })}
                   className="shrink-0 rounded-lg bg-white/5 px-3 py-1 text-xs text-zinc-200 ring-1 ring-white/10 hover:bg-white/10">
@@ -104,7 +107,7 @@ export function IssuesView({ workbookId, reloads, onResolve, onOpenCell, onChang
               {data.ignored.map((i) => (
                 <li key={`${i.cell}|${i.kind}|${i.detail}`} className="flex items-start gap-3 rounded-md bg-white/[0.02] px-4 py-2 ring-1 ring-white/5">
                   <div className="min-w-0 flex-1 text-xs">
-                    <span className="text-zinc-400">{i.kind.replace(/_/g, " ")}</span>
+                    <span className="text-zinc-400">{kindTitle(t, i.kind)}</span>
                     <button onClick={() => onOpenCell(i.cell)} className="ml-2 py-1 font-mono text-blue-300/80 hover:underline">{i.cell}</button>
                     {i.note && <p className="mt-0.5 text-zinc-500">“{i.note}”</p>}
                   </div>

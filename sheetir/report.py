@@ -20,6 +20,9 @@ KINDS = {
     "inconsistent_formula": {
         "zh": ("同一欄的公式不一致", "這格的公式和同欄其他格不同，常是打錯或忘了更新。"),
         "en": ("Inconsistent formula in a column", "This cell's formula differs from the rest of its column, often a typo or a forgotten update.")},
+    "row_mismatch": {
+        "zh": ("讀到別列的資料", "這個公式讀的是別一列的儲存格，而同欄其他公式都讀自己這一列：常是參照沒有跟著更新。"),
+        "en": ("Reads a value from another row", "The formula reads a cell from another row, while the other formulas of its column read their own row: often a reference that was not updated.")},
     "hardcoded_in_formula_column": {
         "zh": ("公式欄裡的手打數值", "整欄都是公式，這格卻是手打的數值：公式可能被覆蓋了。"),
         "en": ("Typed-in value in a formula column", "A typed-in value sits where the column otherwise calculates: the formula was probably overwritten.")},
@@ -36,8 +39,8 @@ KINDS = {
         "zh": ("動態參照（INDIRECT / OFFSET）", "INDIRECT / OFFSET 用文字組出參照，無法追溯它依賴哪些儲存格。"),
         "en": ("Dynamic reference (INDIRECT / OFFSET)", "INDIRECT / OFFSET build references from text, so the cells it depends on cannot be traced.")},
     "volatile": {
-        "zh": ("易變函數", "每次開檔都會重算（TODAY、NOW、RAND…），結果會變動。"),
-        "en": ("Volatile function", "Recalculates on every open (TODAY, NOW, RAND…), so results change between runs.")},
+        "zh": ("易變函數（TODAY、NOW…）", "每次開檔都會重算（TODAY、NOW、RAND…），結果會變動。"),
+        "en": ("Changes on every open (TODAY, NOW…)", "Recalculates on every open (TODAY, NOW, RAND…), so results change between runs.")},
     "orphan": {
         "zh": ("沒有被使用的值", "沒有任何公式使用的值：可能是殘留，或漏了引用。"),
         "en": ("Unused value", "A value that no formula uses: a leftover, or a reference that was forgotten.")},
@@ -61,7 +64,7 @@ KINDS = {
         "en": ("Circular reference", "The cell is part of a circular reference.")},
     "unresolved_ref": {
         "zh": ("無法解析的結構化參照", "無法解析的結構化參照。"),
-        "en": ("Unresolved structured reference", "A structured reference that could not be resolved.")},
+        "en": ("Unresolved table reference", "A structured reference that could not be resolved.")},
     "unresolved_name": {
         "zh": ("無法解析的名稱", "無法解析的已定義名稱。"),
         "en": ("Unresolved name", "A defined name that could not be resolved.")},

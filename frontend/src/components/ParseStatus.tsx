@@ -5,7 +5,7 @@ import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useState } from "react";
 import { api, type FixSuggestion, type FixSuggestions, type IngestResult, type ParseError, type ParseStatus, type Summary, type Workbook } from "@/lib/api";
 import { useDialogFocus } from "@/lib/dialog-focus";
-import { useI18n } from "@/lib/i18n";
+import { kindTitle, useI18n } from "@/lib/i18n";
 
 const STYLE: Record<ParseStatus, { icon: typeof CheckCircle2; tone: string }> = {
   verified: { icon: CheckCircle2, tone: "text-emerald-300 bg-emerald-400/10 ring-emerald-400/25" },
@@ -139,7 +139,7 @@ export function ParseReport({ open, summary, onClose, onReparse, onOpenCell, onF
                   {v.coverage.not_understood.map((n) => (
                     <li key={n.cell + n.kind} className="rounded-md bg-amber-400/[0.06] px-3 py-2 ring-1 ring-amber-300/15">
                       <button onClick={() => onOpenCell(n.cell)} className="font-mono text-xs text-blue-300 hover:underline">{n.cell}</button>
-                      <span className="ml-2 text-xs text-amber-200">{n.kind.replace(/_/g, " ")}</span>
+                      <span className="ml-2 text-xs text-amber-200">{kindTitle(t, n.kind)}</span>
                       <div className="mt-0.5 text-xs text-zinc-400">{t.issueHelp[n.kind] ?? ""} <span className="font-mono text-zinc-500">{n.detail}</span></div>
                     </li>
                   ))}
@@ -234,7 +234,7 @@ function FixList({ workbookId, onOpenCell, onFixed, fallback }: {
                 <div className="min-w-0 flex-1 text-xs">
                   <div>
                     <button onClick={() => onOpenCell(x.cell)} className="font-mono text-blue-300 hover:underline">{x.cell}</button>
-                    <span className="ml-2 text-amber-200">{[...new Set(x.issues.map((i) => i.kind.replace(/_/g, " ")))].join(" · ")}</span>
+                    <span className="ml-2 text-amber-200">{[...new Set(x.issues.map((i) => kindTitle(t, i.kind)))].join(" · ")}</span>
                   </div>
                   {x.changes.map((c, i) => (
                     <p key={i} className="mt-1 text-zinc-300">

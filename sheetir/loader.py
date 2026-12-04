@@ -12,6 +12,9 @@ from pathlib import Path
 from openpyxl import load_workbook
 from openpyxl.worksheet.formula import ArrayFormula, DataTableFormula
 
+from . import formatting
+from .formatting import Formatting
+
 CellKey = tuple[str, int, int]  # (sheet, row, col)
 
 
@@ -67,6 +70,7 @@ class RawWorkbook:
     merged: list[tuple[str, str]]
     warnings: list[str] = field(default_factory=list)  # e.g. "styles_dropped": formatting unreadable, ignored
     filters: list[tuple[str, str]] = field(default_factory=list)  # (sheet, ref) of each sheet's AutoFilter
+    formats: Formatting = field(default_factory=Formatting)  # how Excel draws each sheet (sheetir.formatting)
 
 
 class WorkbookError(Exception):
@@ -200,4 +204,9 @@ def load(path: str | Path) -> RawWorkbook:
         if ws.auto_filter is not None and ws.auto_filter.ref:
             filters.append((ws.title, str(ws.auto_filter.ref)))
 
-    return RawWorkbook(path, sha, wb_f.sheetnames, cells, names, tables, validations, merged, warnings, filters)
+    try:
+        formats = formatting.read(wb_f)
+    except Exception:  # noqa: BLE001 - how a sheet looks never stops it being parsed
+        formats, warnings = Formatting(), [*warnings, "formatting_unreadable"]
+    return RawWorkbook(path, sha, wb_f.sheetnames, cells, names, tables, validations, merged, warnings, filters,
+                       formats)

@@ -53,6 +53,7 @@ class Field:
     kind: str  # data | derived
     key: str | None  # majority R1C1 key for derived fields
     number_format: str | None
+    share: float = 1.0  # derived fields: the fraction of the column's formulas that follow `key`
 
 
 @dataclass
@@ -492,23 +493,38 @@ def assign_field_keys(t: Table, keys: dict[CellKey, str]) -> None:
     for f in t.fields:
         if f.kind == "derived":
             counts = Counter(keys[(t.sheet, r, f.col)] for r in t.data_rows() if (t.sheet, r, f.col) in keys)
-            f.key = counts.most_common(1)[0][0] if counts else None
+            f.key, f.share = (None, 1.0) if not counts else (counts.most_common(1)[0][0],
+                                                              counts.most_common(1)[0][1] / sum(counts.values()))
+
+
+# A column pattern that at least this share of the column's formulas follow: a cell that breaks it is likely a
+# mistake, and copying the pattern is a safe fix. Below it the column mixes formulas (items and subtotals, several
+# cases side by side) and a different formula may well be intended.
+STRONG_PATTERN = 2 / 3
 
 
 def field_anomalies(t: Table, cells: dict[CellKey, RawCell], keys: dict[CellKey, str]):
-    """Cells in a derived column that break the column's pattern. Yields (cell, kind, detail)."""
+    """Cells in a derived column that break the column's pattern. Yields (cell, kind, detail, strong), `strong` when
+    the column follows its pattern closely (STRONG_PATTERN). A column whose most common formula is not even a majority
+    has no pattern for a formula to break or an empty cell to miss; text in a computed column is a label (a
+    sub-heading, a note), not a value typed over a formula."""
     for f in t.fields:
         if f.kind != "derived" or f.key is None:
             continue
+        strong, patterned = f.share >= STRONG_PATTERN, f.share > 0.5
         for r in t.data_rows():
             ck = (t.sheet, r, f.col)
             c = cells.get(ck)
             if c is None:
-                yield ck, "missing_formula", f"column '{f.header}' expects {f.key}"
+                if patterned:
+                    yield ck, "missing_formula", f"column '{f.header}' expects {f.key}", strong
+            elif c.vtype == "text":
+                continue
             elif c.vtype != "formula":
-                yield ck, "hardcoded_in_formula_column", f"constant {c.value!r} where column '{f.header}' computes {f.key}"
-            elif keys[ck] != f.key:
-                yield ck, "inconsistent_formula", f"{keys[ck]} differs from column pattern {f.key}"
+                yield (ck, "hardcoded_in_formula_column", f"constant {c.value!r} where column '{f.header}' computes "
+                       f"{f.key}", strong)
+            elif keys[ck] != f.key and patterned:
+                yield ck, "inconsistent_formula", f"{keys[ck]} differs from column pattern {f.key}", strong
 
 
 def classify_roles(cells: dict[CellKey, RawCell], referenced: set[CellKey]) -> dict[CellKey, str]:

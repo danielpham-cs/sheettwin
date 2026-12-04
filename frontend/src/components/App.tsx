@@ -1,7 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Chat, type Message } from "@/components/Chat";
+import type { ChatControls } from "@/components/ChatList";
 import { ExportsPanel } from "@/components/ExportsPanel";
 import { FailureView, ParseReport } from "@/components/ParseStatus";
 import { GraphView } from "@/components/GraphView";
@@ -15,26 +16,60 @@ import { Sidebar, type View } from "@/components/Sidebar";
 import { KnowledgePanel } from "@/components/KnowledgePanel";
 import { ProjectSwitcher, type ProjectControls } from "@/components/ProjectMenu";
 import { UploadDialog } from "@/components/UploadDialog";
-import { api, DEFAULT_PROJECT, type AgentStep, type IngestResult, type LlmStatus, type Project, type ProjectKnowledge, type Summary, type Workbook } from "@/lib/api";
+import { api, DEFAULT_PROJECT, type AgentStep, type ChatThread, type IngestResult, type LlmStatus, type Project, type ProjectKnowledge, type Summary, type Workbook } from "@/lib/api";
 import { I18nProvider, useI18n } from "@/lib/i18n";
 import { ChevronRight, FileSpreadsheet } from "lucide-react";
 
-const STORE_KEY = "sheettwin.chats"; // chats by project: "project:<id>"
+// Where this browser kept chats (by project: "project:<id>") before conversations moved to the server (chats.py):
+// each project's is brought over once, then removed.
+const LEGACY_CHATS = "sheettwin.chats";
 const PROJECT_KEY = "sheettwin.project";
+
+/** The conversation this browser kept for a project, taken out of local storage (put back if bringing it over fails:
+ * taken first, so two loads at once cannot bring it over twice). */
+function takeLegacyChat(pid: string): Message[] | null {
+  try {
+    const all = JSON.parse(localStorage.getItem(LEGACY_CHATS) ?? "{}") as Record<string, Message[]>;
+    const msgs = all[`project:${pid}`];
+    if (!msgs) return null;
+    delete all[`project:${pid}`];
+    if (Object.keys(all).length) localStorage.setItem(LEGACY_CHATS, JSON.stringify(all));
+    else localStorage.removeItem(LEGACY_CHATS);
+    return msgs.length ? msgs : null;
+  } catch {
+    return null;
+  }
+}
+
+function putBackLegacyChat(pid: string, msgs: Message[]) {
+  try {
+    const all = JSON.parse(localStorage.getItem(LEGACY_CHATS) ?? "{}") as Record<string, Message[]>;
+    localStorage.setItem(LEGACY_CHATS, JSON.stringify({ ...all, [`project:${pid}`]: msgs }));
+  } catch {}
+}
+
+// The conversation open in each project in this browser (null: a new one), so a reload opens it again.
+const OPEN_CHATS = "sheettwin.openChats";
+
+function openChats(): Record<string, string | null> {
+  try {
+    return JSON.parse(localStorage.getItem(OPEN_CHATS) ?? "{}");
+  } catch {
+    return {};
+  }
+}
+
+function rememberOpenChat(pid: string, tid: string | null) {
+  try {
+    localStorage.setItem(OPEN_CHATS, JSON.stringify({ ...openChats(), [pid]: tid }));
+  } catch {}
+}
 
 function loadProject(): string {
   try {
     return localStorage.getItem(PROJECT_KEY) || DEFAULT_PROJECT;
   } catch {
     return DEFAULT_PROJECT;
-  }
-}
-
-function loadChats(): Record<string, Message[]> {
-  try {
-    return JSON.parse(localStorage.getItem(STORE_KEY) ?? "{}");
-  } catch {
-    return {};
   }
 }
 
@@ -55,8 +90,11 @@ function Shell() {
   const [projectId, setProjectId] = useState<string>(loadProject);
   const [chosenId, setChosenId] = useState<string | null>(null);
   const [loaded, setLoaded] = useState<Summary | null>(null);
-  const [chats, setChats] = useState<Record<string, Message[]>>(loadChats);
-  const [pending, setPending] = useState(false);
+  // The project's conversation on screen (kept on the server: its latest one), and the project whose answer is on its
+  // way (one question at a time; the other projects' chats only wait).
+  const [conv, setConv] = useState<{ pid: string; id: string | null; messages: Message[] } | null>(null);
+  const [threads, setThreads] = useState<{ pid: string; list: ChatThread[] } | null>(null);
+  const [pendingIn, setPendingIn] = useState<{ pid: string; tid: string | null } | null>(null);
   const [liveSteps, setLiveSteps] = useState<AgentStep[]>([]);
   const [llm, setLlm] = useState<LlmStatus | null>(null);
   const [uploadOpen, setUploadOpen] = useState(false);
@@ -89,7 +127,6 @@ function Shell() {
   const project = projects.find((p) => p.id === projectId) ?? projects.find((p) => p.id === DEFAULT_PROJECT) ?? null;
   const inProject = useMemo(() => workbooks.filter((w) => project?.workbooks.includes(w.id)), [workbooks, project]);
   const activeId = chosenId && inProject.some((w) => w.id === chosenId) ? chosenId : inProject[0]?.id ?? null;
-  const chatKey = project ? `project:${project.id}` : null;
 
   // The project's instructions and documents for the AI (kept with the project they were fetched for).
   const [knowledgeOpen, setKnowledgeOpen] = useState(false);
@@ -145,8 +182,8 @@ function Shell() {
     onCreateProject: async (name) => { const p = await api.createProject(name); await refresh(); switchProject(p.id); },
     onRenameProject: async (id, name) => { await api.renameProject(id, name); await refresh(); },
     onDeleteProject: async (id) => {
-      await api.deleteProject(id);
-      setChats((c) => { const next = { ...c }; delete next[`project:${id}`]; return next; });
+      await api.deleteProject(id); // its conversations go with it
+      takeLegacyChat(id);
       switchProject(DEFAULT_PROJECT);
       await refresh();
     },
@@ -195,11 +232,69 @@ function Shell() {
     }
   }, [refresh]);
 
+  // The project's conversations, from the server, and the one open (the one last open in this browser, else the latest).
+  // One this browser kept from before conversations moved to the server is brought over first.
+  const refreshThreads = useCallback((p: string) =>
+    api.chats(p).then((r) => setThreads({ pid: p, list: r.threads }), () => {}), []);
   useEffect(() => {
-    try {
-      localStorage.setItem(STORE_KEY, JSON.stringify(chats));
-    } catch {}
-  }, [chats]);
+    if (!pid) return;
+    let live = true;
+    (async () => {
+      const legacy = takeLegacyChat(pid);
+      let brought: string | null = null;
+      if (legacy) {
+        try {
+          brought = (await api.createChat(pid, { messages: legacy })).id;
+        } catch (e) {
+          putBackLegacyChat(pid, legacy);
+          throw e;
+        }
+      }
+      const list = (await api.chats(pid)).threads;
+      if (!live) return;
+      setThreads({ pid, list });
+      const remembered = openChats()[pid];
+      const want = list.find((x) => x.id === (brought ?? remembered)) ?? (remembered === null ? null : list[0] ?? null);
+      const full = want ? await api.getChat(pid, want.id) : null;
+      if (live) setConv({ pid, id: full?.id ?? null, messages: full?.messages ?? [] });
+    })().catch(() => { if (live) { setThreads({ pid, list: [] }); setConv({ pid, id: null, messages: [] }); } });
+    return () => { live = false; };
+  }, [pid]);
+  const messages = conv && conv.pid === pid ? conv.messages : [];
+  // An answer is on its way to the conversation on screen.
+  const answeringHere = !!pendingIn && !!conv && pendingIn.pid === pid && conv.pid === pid && pendingIn.tid === conv.id;
+  const opening = useRef(0); // the latest conversation asked for: an older one that arrives later is not shown
+
+  async function openThread(id: string) {
+    if (!pid) return;
+    const seq = ++opening.current;
+    const full = await api.getChat(pid, id).catch(() => null);
+    if (!full || seq !== opening.current) return;
+    rememberOpenChat(pid, id);
+    setConv({ pid, id, messages: full.messages });
+  }
+  function newChat() {
+    if (!pid) return;
+    opening.current++;
+    rememberOpenChat(pid, null);
+    setConv({ pid, id: null, messages: [] });
+  }
+  const chatControls: ChatControls | undefined = pid ? {
+    threads: threads && threads.pid === pid ? threads.list : [],
+    current: conv && conv.pid === pid ? conv.id : null,
+    answering: pendingIn && pendingIn.pid === pid ? pendingIn.tid : null,
+    onNew: newChat,
+    onOpen: openThread,
+    onRename: async (id, title) => { await api.renameChat(pid, id, title); await refreshThreads(pid); },
+    onDelete: async (id) => {
+      await api.deleteChat(pid, id);
+      const rest = (await api.chats(pid)).threads;
+      setThreads({ pid, list: rest });
+      if (conv?.pid === pid && conv.id === id) {
+        if (rest[0]) await openThread(rest[0].id); else newChat();
+      }
+    },
+  } : undefined;
 
   const activeWorkbook = inProject.find((w) => w.id === activeId);
   const selectWorkbook = (id: string) => { setChosenId(id); setGraphFocus(null); setSheetFocus(null); setNotice(null); };
@@ -223,24 +318,44 @@ function Shell() {
   }, [activeId, reloads]);
 
   async function send(text: string) {
-    if (!activeId || !project || !chatKey) return;
-    const wid = activeId, pid = project.id, key = chatKey;
-    const push = (m: Message) => setChats((c) => ({ ...c, [key]: [...(c[key] ?? []), m] }));
-    push({ id: uid(), role: "user", content: text });
-    setPending(true);
+    if (!activeId || !project || pendingIn || !conv || conv.pid !== project.id) return;
+    const wid = activeId, pid = project.id;
+    let tid = conv.id;
+    // Changes to the conversation asked in; dropped once another one is on screen (the server kept them).
+    const edit = (fn: (ms: Message[]) => Message[]) =>
+      setConv((c) => (c && c.pid === pid && c.id === tid ? { ...c, messages: fn(c.messages) } : c));
+    const asked: Message = { id: uid(), role: "user", content: text };
+    edit((ms) => [...ms, asked]);
+    setPendingIn({ pid, tid });
     setLiveSteps([]);
     try {
+      if (!tid) { // a new conversation is made on the server with its first question
+        const created = (await api.createChat(pid)).id;
+        setConv((c) => (c && c.pid === pid && c.id === null ? { ...c, id: created } : c));
+        tid = created;
+        rememberOpenChat(pid, created);
+        setPendingIn({ pid, tid });
+      }
       // Steps arrive as the agent takes them; a short floor keeps the typing indicator from flickering.
-      const stream = api.projectChatStream(pid, text, lang, wid, (s) => setLiveSteps((prev) => [...prev, s]));
+      const named = (thread: string, title: string) => // the model's name for it, a moment after the answer
+        setThreads((ts) => (ts && ts.pid === pid ? { pid, list: ts.list.map((x) => (x.id === thread ? { ...x, title } : x)) } : ts));
+      const stream = api.projectChatStream(pid, text, lang, wid, tid, (s) => setLiveSteps((prev) => [...prev, s]), named);
       const [res] = await Promise.all([stream, new Promise((r) => setTimeout(r, 450))]);
-      const { reply, cells, ...meta } = res;
-      push({ id: uid(), role: "assistant", content: reply, cells, meta, workbook: res.workbook ?? wid });
+      const kept = res.turn;
+      if (kept) {
+        edit((ms) => [...ms.filter((m) => m.id !== asked.id), kept.user, kept.assistant]);
+      } else {
+        const { reply, cells, ...meta } = res;
+        edit((ms) => [...ms, { id: uid(), role: "assistant", content: reply, cells, meta, workbook: res.workbook ?? wid }]);
+      }
       if (res.records?.length) setHistoryTick((n) => n + 1);
     } catch (e) {
-      push({ id: uid(), role: "assistant", content: t.app.error((e as Error).message), error: true });
+      // Not kept on the server: the question can be asked again.
+      edit((ms) => [...ms, { id: uid(), role: "assistant", content: t.app.error((e as Error).message), error: true }]);
     } finally {
-      setPending(false);
+      setPendingIn(null);
       setLiveSteps([]);
+      refreshThreads(pid); // its title, order and size
     }
   }
 
@@ -259,6 +374,7 @@ function Shell() {
         panel={panel}
         view={view}
         pending={pendingCount}
+        chats={chatControls}
         onView={(v) => { setView(v); setPanel(null); }}
         onSelect={selectWorkbook}
         onRemove={remove}
@@ -370,9 +486,11 @@ function Shell() {
         ) : (
           <Chat
             summary={summary}
-            messages={(chatKey && chats[chatKey]) || []}
-            pending={pending}
-            liveSteps={liveSteps}
+            messages={messages}
+            pending={answeringHere}
+            busy={!!pendingIn || !conv || conv.pid !== pid}
+            liveSteps={answeringHere ? liveSteps : []}
+            conversation={chatControls}
             llm={llm}
             onSend={send}
             onNewData={() => setUploadOpen(true)}

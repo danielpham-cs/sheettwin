@@ -47,8 +47,15 @@ if (!res?.ok) {
 const llm = await fetch(`${BASE}/api/llm`).then((r) => r.json(), () => null);
 console.log(llm?.enabled ? `chat shot: asking ${llm.model} for a chart` : "chat shot: no language model, using the built-in rules");
 
+// Conversations are kept on the server, in the data folder this script was pointed at: clear them for a fresh chat.
+async function clearChats() {
+  const { threads } = await fetch(`${BASE}/api/projects/default/chats`).then((r) => r.json());
+  for (const t of threads) await fetch(`${BASE}/api/projects/default/chats/${t.id}`, { method: "DELETE" });
+}
+
 const browser = await chromium.launch({ executablePath });
 for (const [lang, L] of Object.entries(LABELS)) {
+  await clearChats();
   mkdirSync(resolve(OUT, lang), { recursive: true });
   const ctx = await browser.newContext({ viewport: VIEWPORT });
   // Fresh chat history, fixed language, dark theme (the landing page shows one set of shots in both themes).
@@ -69,7 +76,7 @@ for (const [lang, L] of Object.entries(LABELS)) {
   // A model words its answer differently each time: ask again (fresh chat) until it is a chart with no long table,
   // which fits the screen; keep the last try otherwise.
   for (let attempt = 1; attempt <= (llm?.enabled ? 3 : 1); attempt++) {
-    if (attempt > 1) await page.evaluate(() => localStorage.removeItem("sheettwin.chats"));
+    if (attempt > 1) await clearChats();
     await page.goto(`${BASE}/app/`);
     if (llm?.enabled) {
       await page.locator("textarea").fill(L.ask);

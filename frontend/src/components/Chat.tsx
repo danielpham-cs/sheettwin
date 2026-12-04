@@ -1,8 +1,8 @@
 "use client";
 
 import {
-  AlertTriangle, ArrowUp, BookOpen, Bot, ChartLine, ChartPie, CircleCheck, Cloud, Crosshair, Database, FileSpreadsheet, FolderOutput, GitBranch, Grid3x3,
-  ListTree, Lock, MessageSquareText, Network, Search, Settings2, Sparkles, Table2, User,
+  AlertTriangle, ArrowUp, BookOpen, Bot, ChartLine, ChartPie, Check, ChevronRight, CircleCheck, Cloud, Copy, CornerDownRight, Crosshair, Database, FileSpreadsheet, FolderOutput, GitBranch, Grid3x3,
+  ListTree, Lock, MessageSquareText, Network, RotateCcw, Search, Settings2, Sparkles, SquarePen, Table2, User,
 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useRef, useState } from "react";
@@ -12,7 +12,8 @@ import {
   Bar, BarChart, CartesianGrid, Cell, Legend, Line, LineChart, Pie, PieChart, ResponsiveContainer, Scatter, ScatterChart,
   Tooltip, XAxis, YAxis,
 } from "recharts";
-import type { AgentChart, AgentStep, ChatReply, LlmStatus, Project, Provenance, Summary, Workbook } from "@/lib/api";
+import type { AgentChart, AgentStep, ChatMessage, LlmStatus, Project, Provenance, Summary, Workbook } from "@/lib/api";
+import type { ChatControls } from "@/components/ChatList";
 import { ProjectBadge, projectName } from "@/components/ProjectMenu";
 import { StatusBadge } from "@/components/ParseStatus";
 import { useI18n } from "@/lib/i18n";
@@ -28,17 +29,7 @@ function firstCell(p: Provenance) {
   return `${sheet}!${p.range.split(":")[0]}`;
 }
 
-export type Message = {
-  id: string;
-  role: "user" | "assistant";
-  content: string;
-  error?: boolean;
-  cells?: string[];
-  /** In a project chat: the workbook the reply's cell ids are in. */
-  workbook?: string;
-  /** Where an assistant reply came from and how it was checked (absent in chats saved before this existed). */
-  meta?: Omit<ChatReply, "reply" | "cells">;
-};
+export type Message = ChatMessage;
 
 const CELL_RE = /^(?:'[^']+'|[A-Za-z_][\w.]*)![A-Z]{1,3}\d+$/;
 
@@ -259,6 +250,107 @@ function AgentMeta({ meta, onOpenSource }: { meta: NonNullable<Message["meta"]>;
   );
 }
 
+/** Copy text to the clipboard; without the clipboard API (a page served over plain http from another machine), the
+ * old way. */
+async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    const area = Object.assign(document.createElement("textarea"), { value: text });
+    Object.assign(area.style, { position: "fixed", opacity: "0" });
+    document.body.appendChild(area);
+    area.select();
+    try {
+      return document.execCommand("copy");
+    } catch {
+      return false;
+    } finally {
+      area.remove();
+    }
+  }
+}
+
+/** Under an answer: when it was given and which file versions it rests on, and what can be done with it: copy its
+ * text (as shown, without the Markdown), ask its question again. When a file has had a newer version since, or has
+ * left the project, that is said, with asking again about the files as they are now. An answer that failed offers to
+ * try again. */
+function AnswerFooter({ message: m, current, disabled, onAskAgain }: {
+  message: Message; current: Workbook[]; disabled: boolean; onAskAgain: () => void;
+}) {
+  const { t } = useI18n();
+  const b = t.chat.basis;
+  const [copied, setCopied] = useState(false);
+  const action = "flex items-center gap-1 rounded-md px-1.5 py-0.5 transition enabled:hover:bg-white/5 enabled:hover:text-zinc-200 disabled:opacity-40";
+  if (m.error) {
+    return (
+      <div className="mt-2 flex justify-end text-[11px]">
+        <button onClick={onAskAgain} disabled={disabled} className={`${action} text-rose-200/80`}>
+          <RotateCcw className="size-3" />{b.tryAgain}
+        </button>
+      </div>
+    );
+  }
+  const files = m.files ?? [];
+  const latest = (name: string) => current.find((w) => w.name.toLowerCase() === name.toLowerCase());
+  const newer = files.flatMap((f) => { const w = latest(f.name); return w && w.id !== f.id ? [{ f, w }] : []; });
+  const gone = files.filter((f) => !latest(f.name));
+  const at = m.at ? new Date(m.at) : null; // absent in chats kept by the browser before they moved to the server
+  const today = at && at.toDateString() === new Date().toDateString();
+
+  async function copy(e: React.MouseEvent<HTMLButtonElement>) {
+    const shown = e.currentTarget.closest("[data-answer]")?.querySelector<HTMLElement>(".md")?.innerText;
+    if (await copyText(shown ?? m.content)) {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    }
+  }
+
+  return (
+    <div className="mt-3 border-t border-white/5 pt-2 text-[11px] text-zinc-500">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <p className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
+          {at && (
+            <time dateTime={m.at!} title={at.toLocaleString(t.locale, { dateStyle: "full", timeStyle: "medium" })}>
+              {today ? at.toLocaleTimeString(t.locale, { timeStyle: "short" }) : at.toLocaleString(t.locale, { dateStyle: "medium", timeStyle: "short" })}
+            </time>
+          )}
+          {files.map((f) => (
+            <span key={f.id} title={b.fileHint} className="inline-flex items-center gap-1">
+              {at && <span aria-hidden>·</span>}<FileSpreadsheet className="size-3 text-zinc-600" />{f.name}{f.version ? ` v${f.version}` : ""}
+            </span>
+          ))}
+        </p>
+        <span className="flex shrink-0 items-center gap-0.5">
+          <button onClick={copy} title={b.copyHint} className={action}>
+            {copied ? <Check className="size-3 text-emerald-300" /> : <Copy className="size-3" />}
+            <span aria-live="polite">{copied ? b.copied : b.copy}</span>
+          </button>
+          {!newer.length && (
+            <button onClick={onAskAgain} disabled={disabled} title={b.askAgainSame} className={action}>
+              <RotateCcw className="size-3" />{b.askAgain}
+            </button>
+          )}
+        </span>
+      </div>
+      {(newer.length > 0 || gone.length > 0) && (
+        <div className="mt-1.5 flex flex-wrap items-center gap-2 rounded-md bg-amber-500/10 px-2.5 py-1.5 text-amber-200 ring-1 ring-amber-400/20">
+          <AlertTriangle className="size-3.5 shrink-0" />
+          <span className="min-w-0 flex-1">
+            {[...newer.map(({ f, w }) => b.newer(f.name, f.version ?? "?", w.version)), ...gone.map((f) => b.gone(f.name))].join(" ")}
+          </span>
+          {newer.length > 0 && (
+            <button onClick={onAskAgain} disabled={disabled} title={b.askAgainHint}
+              className="flex shrink-0 items-center gap-1 rounded-md bg-amber-400/15 px-2 py-0.5 text-amber-50 ring-1 ring-amber-300/30 enabled:hover:bg-amber-400/25 disabled:opacity-50">
+              <RotateCcw className="size-3" />{b.askAgain}
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function Typing() {
   return (
     <div className="flex items-center gap-1.5 px-1 py-2">
@@ -277,7 +369,12 @@ function Typing() {
 type Props = {
   summary: Summary | null;
   messages: Message[];
+  /** An answer to this chat is on its way. */
   pending: boolean;
+  /** Nothing can be sent now: an answer is on its way (maybe in another project), or the conversation is loading. */
+  busy?: boolean;
+  /** The project's conversations: a new one, or another, from the header. */
+  conversation?: ChatControls;
   /** The agent's steps so far, while an answer is on its way. */
   liveSteps?: AgentStep[];
   llm?: LlmStatus | null;
@@ -297,7 +394,7 @@ type Props = {
   onOpenRecord?: (ref: string) => void;
 };
 
-export function Chat({ summary, messages, pending, liveSteps = [], llm, onSend, onNewData, onShowGraph, onOpenSource, onNavigate, onShowReport, onOpenRecord, context, knowledge }: Props) {
+export function Chat({ summary, messages, pending, busy = false, conversation, liveSteps = [], llm, onSend, onNewData, onShowGraph, onOpenSource, onNavigate, onShowReport, onOpenRecord, context, knowledge }: Props) {
   const { t } = useI18n();
   const [draft, setDraft] = useState("");
   const scroller = useRef<HTMLDivElement>(null);
@@ -315,7 +412,7 @@ export function Chat({ summary, messages, pending, liveSteps = [], llm, onSend, 
     el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
   }, [draft]);
 
-  const disabled = !summary || pending;
+  const disabled = !summary || pending || busy;
   const pname = context ? projectName(context.project, t) : null;
   function submit(text = draft) {
     const t = text.trim();
@@ -335,12 +432,28 @@ export function Chat({ summary, messages, pending, liveSteps = [], llm, onSend, 
               <h2 className="truncate font-semibold text-white">{pname}</h2>
               <p className="truncate text-xs text-zinc-500">{t.projects.chatSub(context.files.length)}</p>
             </div>
+            {conversation && (
+              <div className="ml-auto flex shrink-0 items-center gap-2">
+                {/* The sidebar's list of conversations is hidden on small screens: switch here instead */}
+                <select value={conversation.current ?? ""} aria-label={t.chats.switcher}
+                  onChange={(e) => (e.target.value ? conversation.onOpen(e.target.value) : conversation.onNew())}
+                  className="max-w-[9rem] truncate rounded-md border border-white/10 bg-zinc-900 px-2 py-1 text-xs text-zinc-200 md:hidden">
+                  <option value="">{t.chats.untitled}</option>
+                  {conversation.threads.map((x) => <option key={x.id} value={x.id}>{x.title || t.chats.untitled}</option>)}
+                </select>
+                <button onClick={conversation.onNew} disabled={conversation.current === null} title={t.chats.new} aria-label={t.chats.new}
+                  className="flex items-center gap-1.5 rounded-md border border-white/10 px-2.5 py-1 text-xs text-zinc-200 transition enabled:hover:bg-white/5 disabled:opacity-40">
+                  <SquarePen className="size-3.5" /><span className="hidden lg:inline">{t.chats.new}</span>
+                </button>
+              </div>
+            )}
             {knowledge && (
+              // The sidebar has this button too: here only on small screens, where the sidebar is hidden.
               <button onClick={knowledge.onOpen} title={t.knowledge.open}
-                className={`ml-auto flex shrink-0 items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs transition ${knowledge.set
+                className={`${conversation ? "" : "ml-auto"} flex shrink-0 items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs transition md:hidden ${knowledge.set
                   ? "border-blue-400/30 bg-blue-500/10 text-blue-100 hover:bg-blue-500/20" : "border-white/10 text-zinc-300 hover:bg-white/5"}`}>
-                <BookOpen className="size-3.5" />{t.knowledge.button}
-                <span className={knowledge.set ? "text-blue-300/80" : "text-zinc-500"}>· {knowledge.summary}</span>
+                <BookOpen className="size-3.5" /><span className="sr-only sm:not-sr-only">{t.knowledge.button}</span>
+                <span className={`hidden sm:inline ${knowledge.set ? "text-blue-300/80" : "text-zinc-500"}`}>· {knowledge.summary}</span>
               </button>
             )}
             {llm && <AiBadge llm={llm} className={`${knowledge ? "" : "ml-auto"} hidden md:flex`} />}
@@ -389,48 +502,17 @@ export function Chat({ summary, messages, pending, liveSteps = [], llm, onSend, 
         {/* A live log: screen readers read each new message; aria-busy holds the answer back until it is complete */}
         <div role="log" aria-live="polite" aria-busy={pending} className="mx-auto w-full max-w-3xl px-3 pb-40 pt-6 sm:px-6 sm:pt-8">
           {messages.length === 0 ? (
-            <div className="flex min-h-[60vh] flex-col items-center justify-center text-center">
-              <div className="mb-5 grid size-12 place-items-center rounded-lg bg-white/[0.04] ring-1 ring-white/10">
+            <div className="flex min-h-[50vh] flex-col items-center justify-center text-center">
+              <div className="mb-4 grid size-11 place-items-center rounded-lg bg-white/[0.04] ring-1 ring-white/10">
                 <Bot className="size-6 text-blue-300" />
               </div>
               <h3 className="text-2xl font-semibold tracking-tight sm:text-3xl">
                 {context && summary ? <span className="text-accent">{t.projects.askAbout(pname!)}</span>
                   : summary ? t.chat.askAbout(<span className="text-accent">{summary.name}</span>) : <span className="text-accent">{t.chat.hero}</span>}
               </h3>
-              <motion.div
-                initial={{ opacity: 0, y: 8 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ delay: 0.05 }}
-                className="mt-6 w-full rounded-xl border border-white/[0.07] bg-white/[0.025] p-5 text-left"
-              >
-                <p className="text-sm leading-relaxed text-zinc-300">{t.chat.about.desc}</p>
-                <div className="mt-4 grid gap-1 sm:grid-cols-2">
-                  {FEATURES.map(({ key, icon: Icon, tint }) => {
-                    const f = t.chat.about.features[key];
-                    return (
-                      <button
-                        key={key}
-                        onClick={() => (key === "chat" ? box.current?.focus() : onNavigate(key))}
-                        className="group flex items-start gap-3 rounded-lg p-2.5 text-left transition hover:bg-white/[0.05]"
-                      >
-                        <span className={`grid size-8 shrink-0 place-items-center rounded-md bg-white/5 ring-1 ring-white/10 ${tint}`}>
-                          <Icon className="size-4" />
-                        </span>
-                        <span className="min-w-0">
-                          <span className="block text-sm font-medium text-zinc-100">{f.title}</span>
-                          <span className="block text-xs leading-relaxed text-zinc-500 group-hover:text-zinc-400">{f.body}</span>
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-                <p className="mt-3 flex items-center gap-2 border-t border-white/5 pt-3 text-xs text-zinc-500">
-                  <Lock className="size-3.5 shrink-0 text-emerald-300/80" />
-                  {t.chat.about.privacy}
-                </p>
-              </motion.div>
+              <p className="mt-3 max-w-xl text-sm leading-relaxed text-zinc-400">{t.chat.about.desc}</p>
               {summary ? (
-                <div className="mt-4 grid w-full grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="mt-6 grid w-full grid-cols-1 gap-3 sm:grid-cols-2">
                   {t.chat.suggestions.map(({ title, prompt }, i) => {
                     const Icon = SUGGESTION_ICONS[i];
                     return (
@@ -438,7 +520,7 @@ export function Chat({ summary, messages, pending, liveSteps = [], llm, onSend, 
                       key={title}
                       initial={{ opacity: 0, y: 10 }}
                       animate={{ opacity: 1, y: 0 }}
-                      transition={{ delay: 0.1 + i * 0.06 }}
+                      transition={{ delay: 0.05 + i * 0.05 }}
                       onClick={() => submit(prompt)}
                       className="field group flex items-center gap-3 rounded-lg bg-white/[0.03] p-4 text-left transition hover:-translate-y-0.5 hover:bg-white/[0.06]"
                     >
@@ -461,11 +543,41 @@ export function Chat({ summary, messages, pending, liveSteps = [], llm, onSend, 
                   {t.chat.newData}
                 </button>
               )}
+              <p className="mt-5 flex items-center gap-2 text-xs text-zinc-500">
+                <Lock className="size-3.5 shrink-0 text-emerald-300/80" />
+                {t.chat.about.privacy}
+              </p>
+              {/* What the other views do: the rail on the left shows them too, so this stays folded */}
+              <details className="group mt-3 w-full text-left">
+                <summary className="mx-auto flex w-fit cursor-pointer list-none items-center gap-1.5 rounded-md px-2 py-1 text-xs text-zinc-500 transition hover:text-zinc-300 [&::-webkit-details-marker]:hidden">
+                  <ChevronRight className="size-3.5 transition-transform group-open:rotate-90" />{t.chat.about.more}
+                </summary>
+                <div className="mt-2 grid gap-1 rounded-xl border border-white/[0.07] bg-white/[0.025] p-3 sm:grid-cols-2">
+                  {FEATURES.map(({ key, icon: Icon, tint }) => {
+                    const f = t.chat.about.features[key];
+                    return (
+                      <button
+                        key={key}
+                        onClick={() => (key === "chat" ? box.current?.focus() : onNavigate(key))}
+                        className="group/f flex items-start gap-3 rounded-lg p-2.5 text-left transition hover:bg-white/[0.05]"
+                      >
+                        <span className={`grid size-8 shrink-0 place-items-center rounded-md bg-white/5 ring-1 ring-white/10 ${tint}`}>
+                          <Icon className="size-4" />
+                        </span>
+                        <span className="min-w-0">
+                          <span className="block text-sm font-medium text-zinc-100">{f.title}</span>
+                          <span className="block text-xs leading-relaxed text-zinc-500 group-hover/f:text-zinc-400">{f.body}</span>
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </details>
             </div>
           ) : (
             <div className="space-y-6">
               <AnimatePresence initial={false}>
-                {messages.map((m) => (
+                {messages.map((m, i) => (
                   <motion.div
                     key={m.id}
                     initial={{ opacity: 0, y: 10 }}
@@ -487,11 +599,17 @@ export function Chat({ summary, messages, pending, liveSteps = [], llm, onSend, 
                         {m.content}
                       </div>
                     ) : (
-                      <div
+                      <div data-answer
                         className={`min-w-0 max-w-[92%] rounded-lg rounded-tl-md border px-5 py-4 ${
                           m.error ? "border-rose-400/20 bg-rose-500/10 text-rose-100" : "border-white/[0.06] bg-white/[0.035]"
                         }`}
                       >
+                        {m.meta?.asked_as && (
+                          <p className="mb-2 flex items-start gap-1.5 text-xs text-zinc-500" title={t.chat.askedAsHint}>
+                            <CornerDownRight className="mt-px size-3.5 shrink-0" />
+                            <span>{t.chat.askedAs(m.meta.asked_as)}</span>
+                          </p>
+                        )}
                         {m.meta?.fallback && <ReplyMeta meta={m.meta} />}
                         <Markdown text={m.content} onCell={(id) => submit(id)} />
                         {m.meta?.source === "llm" && <ReplyMeta meta={m.meta} />}
@@ -537,6 +655,11 @@ export function Chat({ summary, messages, pending, liveSteps = [], llm, onSend, 
                             ))}
                           </div>
                         )}
+                        <AnswerFooter message={m} current={context?.files ?? []} disabled={disabled}
+                          onAskAgain={() => {
+                            const q = messages.slice(0, i).reverse().find((x) => x.role === "user");
+                            if (q) submit(q.content);
+                          }} />
                       </div>
                     )}
                   </motion.div>

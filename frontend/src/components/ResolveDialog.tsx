@@ -2,9 +2,22 @@
 
 import { EyeOff, Loader2, RotateCcw, Wand2, X } from "lucide-react";
 import { useEffect, useState } from "react";
+import { ImpactPreview } from "@/components/ImpactPreview";
+import { IssueGrid } from "@/components/IssueGrid";
 import { Modal } from "@/components/ParseStatus";
 import { api, type IngestResult, type IssueEntry } from "@/lib/api";
-import { useI18n } from "@/lib/i18n";
+import { kindTitle, useI18n } from "@/lib/i18n";
+
+/** The detector's own wording (R1C1 patterns), folded away: the plain explanation comes first. */
+export function TechnicalDetail({ label, detail }: { label: string; detail: string | null }) {
+  if (!detail) return null;
+  return (
+    <details className="mt-1.5 text-xs text-zinc-500">
+      <summary className="w-fit cursor-pointer select-none hover:text-zinc-300">{label}</summary>
+      <p className="mt-1 break-all font-mono">{detail}</p>
+    </details>
+  );
+}
 
 /** The issue to resolve: its cell and kind, and its detail when several issues of that kind sit in the same cell. */
 export type ResolveTarget = { cell: string; kind: string; detail?: string };
@@ -31,7 +44,7 @@ export function ResolveDialog({ workbookId, target, onClose, ...rest }: Props) {
 }
 
 function Body({ workbookId, target, onClose, onEdited, onIgnored }: Props & { workbookId: string; target: ResolveTarget }) {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const r = t.resolve;
   const [issue, setIssue] = useState<IssueEntry | null | undefined>(undefined); // null: not found
   const [canApply, setCanApply] = useState(false);
@@ -55,6 +68,7 @@ function Body({ workbookId, target, onClose, onEdited, onIgnored }: Props & { wo
   }, [workbookId, target]);
 
   const rec = issue?.recommendation ?? null;
+  const ex = issue?.explain?.[lang];
   const labelCell = rec?.type === "extract_constant" ? (rec.params.label_cell as string | null) : null;
   const changed = issue ? Object.keys(values).filter((c) => values[c] !== (issue.current[c] ?? "")) : [];
   const edits = Object.fromEntries(changed.map((c) => [c, values[c]]));
@@ -93,7 +107,7 @@ function Body({ workbookId, target, onClose, onEdited, onIgnored }: Props & { wo
         <Wand2 className="mt-0.5 size-5 shrink-0 text-blue-300" />
         <div className="min-w-0 flex-1">
           <h3 className="flex flex-wrap items-center gap-2 font-medium">
-            {target.kind.replace(/_/g, " ")}
+            {kindTitle(t, target.kind)}
             <span className="font-mono text-sm text-blue-300">{target.cell}</span>
             {issue && <span className={`rounded-full px-2 py-0.5 text-[11px] ring-1 ${SEV[issue.severity]}`}>{t.issues.severity[issue.severity]}</span>}
           </h3>
@@ -108,14 +122,16 @@ function Body({ workbookId, target, onClose, onEdited, onIgnored }: Props & { wo
           <>
             <section>
               <h4 className="mb-1.5 text-[11px] font-medium uppercase tracking-wider text-zinc-500">{r.why}</h4>
-              <p className="text-zinc-300">{t.issueHelp[issue.kind] ?? ""}</p>
-              <p className="mt-1 break-all font-mono text-xs text-zinc-500">{issue.detail}</p>
+              <p className="text-zinc-200">{ex?.text ?? t.issueHelp[issue.kind] ?? ""}</p>
+              {ex?.impact && <p className="mt-1 text-zinc-400">{ex.impact}</p>}
+              {issue.grid && <IssueGrid grid={issue.grid} />}
+              <TechnicalDetail label={t.issues.technical} detail={issue.detail} />
             </section>
 
             <section>
               <h4 className="mb-1.5 text-[11px] font-medium uppercase tracking-wider text-zinc-500">{rec ? r.recommendation : r.change}</h4>
-              <p className="text-zinc-200">{rec ? <RecText rec={rec} /> : (t.fixes.advice[issue.kind] ?? r.manual)}</p>
-              {!rec && t.fixes.advice[issue.kind] && <p className="mt-1 text-xs text-zinc-500">{r.manual}</p>}
+              <p className="text-zinc-200">{rec ? <RecText rec={rec} /> : (ex?.fix ?? t.fixes.advice[issue.kind] ?? r.manual)}</p>
+              {!rec && (ex?.fix || t.fixes.advice[issue.kind]) && <p className="mt-1 text-xs text-zinc-500">{r.manual}</p>}
 
               <div className="mt-3 max-h-72 overflow-y-auto rounded-md border border-white/5">
                 <table className="w-full text-xs">
@@ -155,6 +171,8 @@ function Body({ workbookId, target, onClose, onEdited, onIgnored }: Props & { wo
               </div>
               {!canApply && <p className="mt-2 text-xs text-amber-200/80">{t.fixes.cannotApply}</p>}
             </section>
+
+            <ImpactPreview workbookId={workbookId} edits={edits} />
 
             {ignoring && (
               <section className="rounded-md bg-white/[0.03] p-3 ring-1 ring-white/10">
@@ -210,6 +228,7 @@ function RecText({ rec }: { rec: NonNullable<IssueEntry["recommendation"]> }) {
     case "exact_match": return <>{r.exact_match(Number(p.cells))}</>;
     case "clear": return <>{r.clear}</>;
     case "fixed_value": return <>{r.fixed_value(String(p.value))}</>;
+    case "own_row": return <>{r.own_row(String(p.from), String(p.to))}</>;
     case "rewrite": {
       const changes = (p.changes ?? []) as { kind: string; function?: string; target?: string; old?: string; new?: string }[];
       const inputs = ((p.inputs ?? []) as { cell: string; value: unknown }[]).map((i) => `${i.cell} = ${typeof i.value === "string" ? `"${i.value}"` : String(i.value)}`).join(", ");

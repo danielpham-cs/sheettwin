@@ -923,6 +923,7 @@ SheetTwin/
 ├── sheetir/
 │   ├── refs.py        A1 parsing, R1C1 relativization, cell ids
 │   ├── loader.py      L0: read formulas, cached values, tables, names, validation
+│   ├── formatting.py  the workbook's own look (fonts, fills, borders, widths, freeze) for the Sheets view's Excel mode
 │   ├── convert.py     .csv / .xls / .ods -> .xlsx before parsing
 │   ├── formula.py     L1: tokenize, resolve references, R1C1 templates, literals, calls
 │   ├── groups.py      L2: group identical R1C1 formulas
@@ -954,6 +955,7 @@ SheetTwin/
 │       ├── app.py             FastAPI backend
 │       ├── chat.py            rule-based chat answers (no model, or model failed; cell cards)
 │       ├── provenance.py      which upload produced which result: versions, aliases, diffs
+│       ├── chats.py           a project's conversations (chats.db): threads, kept turns, the turns a follow-up is read against
 │       ├── history_api.py     what-if, history and corrections endpoints
 │       ├── graph.py           dependency graphs for drawing (overview, cell trace)
 │       ├── charts.py          statistics and table rows for the charts view
@@ -966,6 +968,7 @@ SheetTwin/
 └── tests/
     ├── test_refs.py   reference parsing and R1C1 round trips
     ├── test_build.py  end-to-end build on the sample, Excel Tables, cycles
+    ├── test_formatting.py  formatting kept for the Excel look: fonts, theme colors with tint, borders, empty cells, layout
     ├── test_tables.py  table layouts: year/styled headers, multi-row headers, stub columns, sections, titles
     ├── test_relations.py  lookups, INDEX/MATCH, XLOOKUP, SUMIFS, match modes, table links
     ├── test_tablemodel.py  tree-model evaluator, scorer selection
@@ -973,6 +976,7 @@ SheetTwin/
     ├── test_robustness.py  unreadable files and failed uploads
     ├── test_understand.py  grounded Q&A with a scripted model: routing, enforced query, number and language checks
     ├── test_report.py  audit report: content, formats, languages, HTML escaping, downloads
+    ├── test_chats.py  conversations kept on the server, brought over from the browser, follow-ups read against them
     ├── test_web.py  web API (summary, sheet, layout, download, re-parse, delete), chat with and without a model, dependency graphs, chart data, catalog, agent route, streaming
     ├── test_config.py, test_llm.py  settings and the offline guard; the model client (structured output, retries, thinking, log, concurrency)
     ├── test_clean.py  identifiers, units, typing, header levels, subtotals, sections, totals check, merges, AutoFilter and named-range tables
