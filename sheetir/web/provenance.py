@@ -62,6 +62,19 @@ def read(folder: Path) -> dict:
             "first_uploaded": stamp, "last_uploaded": stamp, "uploads": 1}
 
 
+def pin(folder: Path) -> None:
+    """Write source.json for a result stored before it existed, as read() derives it, before a parse replaces
+    ir.db: read() takes the upload time from ir.db's built_at, so the new one would move the result among its
+    versions (the first version of a file becoming its latest)."""
+    if (folder / MANIFEST).exists() or not (folder / "ir.db").exists():
+        return
+    try:
+        rec = read(folder)
+    except (KeyError, sqlite3.Error):  # no readable record in ir.db: the parse makes a new one either way
+        return
+    (folder / MANIFEST).write_text(json.dumps(rec, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
 def record_upload(folder: Path, name: str, sha256: str, size: int, file_modified: str | None) -> tuple[dict, bool]:
     """Write or update source.json for an upload. Returns (record, whether these bytes were seen before)."""
     seen = (folder / "ir.db").exists()

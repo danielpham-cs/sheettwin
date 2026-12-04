@@ -52,7 +52,33 @@ export type IssueEntry = {
   current: Record<string, string>;
   ignorable: boolean;
   blocked?: Record<string, "shared_formula" | "array_formula" | "not_found">;
+  /** In each UI language: what is wrong in plain words, what to do, what it affects (sheetir/explain.py). */
+  explain?: Record<string, IssueExplanation>;
+  /** The issue drawn in place: an excerpt of its sheet with what to look at marked (sheetir/issue_view.py). */
+  grid?: IssueGridData | null;
 };
+export type IssueExplanation = { title: string; text: string; fix: string | null; impact: string | null };
+export type GridMark = "bad" | "ok" | "ref_bad" | "ref_good" | "warn";
+export type IssueGridData = {
+  sheet: string;
+  focus: string; // A1 of the issue's cell
+  mode: "window" | "compare"; // rows around the issue, or rows of the same kind side by side
+  rows: number[];
+  cols: { col: number; letter: string; label: string | null }[];
+  row_labels: Record<string, string>;
+  cells: Record<string, { v: unknown; f: string | null; nf: string | null }>; // by A1
+  marks: Record<string, GridMark>; // by A1
+  highlight: string[]; // parts of the issue cell's formula to highlight
+};
+/** A fix computed before it is applied (POST /api/workbooks/{id}/preview): each edited cell, then every formula cell
+ * whose value changes, before and after. */
+export type PreviewRow = {
+  cell: string; caption: string | null; base: unknown; value: unknown; delta: number | null; edited: boolean;
+  status: string; nf: string | null;
+  /** "reference": Excel saved no value and the twin cannot compute this cell, so `base` is pycel's. */
+  base_from?: "reference";
+};
+export type PreviewResult = { cells: PreviewRow[]; n_changed: number; truncated: boolean; notices: { code: string; n: number }[] };
 export type IgnoredIssue = { cell: string; kind: string; severity: string; detail: string; note: string | null; at: string | null };
 export type ResolveData = { can_apply: boolean; issues: IssueEntry[]; ignored: IgnoredIssue[] };
 export type IssueKey = { cell: string; kind: string; detail: string };
@@ -122,6 +148,8 @@ export type SheetCell = {
   role: Role;
   value: unknown;
   cached: unknown;
+  /** A formula Excel saved no value for: the value SheetTwin computes (its Python twin, or pycel for INDIRECT…). */
+  computed?: unknown;
   formula: string | null;
   group_id: number | null;
   semantic: string | null;
@@ -152,6 +180,27 @@ export type SheetData = {
   issues: { cell_id: string; kind: string; severity: Severity }[];
   tables: TableInfo[];
   params: { cell_id: string; name: string; label: string | null; unit: string | null }[];
+  /** How Excel draws the sheet (sheetir/formatting.py); null for a result parsed before SheetIR kept formatting. */
+  format?: SheetFormat | null;
+};
+
+/** A cell's formatting: only what differs from Excel's defaults, colors as #rrggbb. */
+export type CellStyle = {
+  b?: 1; i?: 1; s?: 1; u?: "single" | "double"; font?: string; size?: number; color?: string; fill?: string;
+  h?: string; v?: string; wrap?: 1; indent?: number; rot?: number;
+  bl?: BorderSide; br?: BorderSide; bt?: BorderSide; bb?: BorderSide;
+};
+export type BorderSide = [style: string, color: string];
+export type SheetLayout = {
+  col_px: number; row_px: number; font: [name: string, size: number];
+  cols?: Record<string, number>; rows?: Record<string, number>; hidden_cols?: number[]; hidden_rows?: number[];
+  freeze?: [rows: number, cols: number]; grid?: boolean;
+};
+export type SheetFormat = {
+  layout: SheetLayout | Record<string, never>;
+  styles: Record<string, CellStyle>;
+  cells: [row: number, col: number, style: number][];
+  merges: string[]; // A1 ranges
 };
 
 export type CellDetail = {
@@ -222,6 +271,34 @@ export type ChatReply = {
   knowledge?: { id: string; name: string; whole: boolean }[];
   /** The history records the answer made (what-if analyses S12, proposed corrections C13). */
   records?: string[];
+  /** A follow-up as SheetTwin read it, with what it refers to in the conversation written in. */
+  asked_as?: string;
+  /** In a conversation: its id, and the question and answer as they were kept in it. */
+  thread?: string;
+  turn?: { user: ChatMessage; assistant: ChatMessage };
+};
+
+/** One message of a conversation, as the chat shows it and the server keeps it (sheetir/web/chats.py). */
+export type ChatMessage = {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  error?: boolean;
+  cells?: string[];
+  /** In a project chat: the workbook the reply's cell ids are in. */
+  workbook?: string;
+  /** The file versions a reply rests on, as they were when it was given. */
+  files?: { id: string; name: string; version: number | null }[];
+  /** Where an assistant reply came from and how it was checked (absent in chats saved before this existed). */
+  meta?: Omit<ChatReply, "reply" | "cells" | "turn" | "thread">;
+  /** When it was written (server time); absent in messages kept by the browser before conversations moved. */
+  at?: string | null;
+};
+/** A project's conversation: `count` messages, the last written at `updated`. */
+export type ChatThread = {
+  id: string; title: string; created: string; updated: string; count: number;
+  /** Who named it: its first question (auto), the language model, or the user. */
+  titled?: "auto" | "model" | "user";
 };
 
 /** A document added to a project for the model to read (its text is extracted at upload). */
@@ -463,8 +540,20 @@ export const api = {
   docText: (id: string, doc: string) => call<{ text: string }>(`/api/projects/${id}/docs/${doc}/text`),
   /** Ask about a whole project: data questions go to an agent over all its files; cell ids and questions about
    * structure or issues are answered about `workbook`, the one on screen. */
-  projectChatStream: (id: string, message: string, lang: string, workbook: string | null, onStep: (s: AgentStep) => void) =>
-    readStream(`/api/projects/${id}/chat/stream`, { message, lang, workbook }, onStep),
+  /** With `thread`, the question is read against that conversation and kept in it (the reply's `turn`); a better
+   * name for the conversation may follow the answer (`onTitle`). */
+  projectChatStream: (id: string, message: string, lang: string, workbook: string | null, thread: string | null,
+    onStep: (s: AgentStep) => void, onTitle?: (thread: string, title: string) => void) =>
+    readStream(`/api/projects/${id}/chat/stream`, { message, lang, workbook, thread }, onStep,
+      (event, data) => { if (event === "title" && onTitle) onTitle(String(data.thread), String(data.title)); }),
+  chats: (pid: string) => call<{ threads: ChatThread[] }>(`/api/projects/${pid}/chats`),
+  /** A new conversation; `messages`: one this browser kept before conversations moved to the server. */
+  createChat: (pid: string, body: { title?: string; messages?: ChatMessage[] } = {}) =>
+    call<ChatThread>(`/api/projects/${pid}/chats`, json(body)),
+  getChat: (pid: string, tid: string) => call<ChatThread & { messages: ChatMessage[] }>(`/api/projects/${pid}/chats/${tid}`),
+  renameChat: (pid: string, tid: string, title: string) =>
+    call<ChatThread>(`/api/projects/${pid}/chats/${tid}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title }) }),
+  deleteChat: (pid: string, tid: string) => call<{ deleted: string }>(`/api/projects/${pid}/chats/${tid}`, { method: "DELETE" }),
   remove: (id: string) => call<{ deleted: string }>(`/api/workbooks/${id}`, { method: "DELETE" }),
   diff: (id: string, against: string) => call<DiffResult>(`/api/workbooks/${id}/diff?against=${encodeURIComponent(against)}`),
   chat: (id: string, message: string, lang: string) => call<ChatReply>(`/api/workbooks/${id}/chat`, json({ message, lang })),
@@ -484,6 +573,7 @@ export const api = {
   applyFixes: (id: string, cells: string[]) =>
     call<IngestResult & { applied: string[] }>(`/api/workbooks/${id}/fixes/apply`, json({ cells, by: actor() })),
   resolve: (id: string) => call<ResolveData>(`/api/workbooks/${id}/resolve`),
+  preview: (id: string, edits: Record<string, string>) => call<PreviewResult>(`/api/workbooks/${id}/preview`, json({ edits })),
   editCells: (id: string, edits: Record<string, string>) =>
     call<IngestResult & { edited: string[] }>(`/api/workbooks/${id}/edits`, json({ edits, by: actor() })),
   ignoreIssue: (id: string, key: IssueKey, note?: string) =>
@@ -542,29 +632,41 @@ export const api = {
 
 /** POST `body` to a chat stream: each agent step goes to `onStep` as it finishes (server-sent events), then the
  * answer is returned. */
-async function readStream(path: string, body: unknown, onStep: (s: AgentStep) => void): Promise<ChatReply> {
+/** The answer of a chat stream, with each agent step passed to `onStep` as it comes. Events the server sends after
+ * the answer (such as "title": the conversation's new name) go to `onLater`, read on in the background. */
+async function readStream(path: string, body: unknown, onStep: (s: AgentStep) => void,
+  onLater?: (event: string, data: Record<string, unknown>) => void): Promise<ChatReply> {
   const res = await fetch(`${BASE}${path}`, json(body));
   if (!res.ok || !res.body) throw new ApiError(`${res.status} ${res.statusText}`);
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
-  for (;;) {
-    const { value, done } = await reader.read();
-    buffer += decoder.decode(value ?? new Uint8Array(), { stream: !done });
-    let cut: number;
-    while ((cut = buffer.indexOf("\n\n")) >= 0) {
-      const block = buffer.slice(0, cut);
-      buffer = buffer.slice(cut + 2);
-      const event = /^event: (.*)$/m.exec(block)?.[1];
-      const data = /^data: (.*)$/m.exec(block)?.[1];
-      if (!event || data === undefined) continue;
-      const body = JSON.parse(data);
-      if (event === "step") onStep(body as AgentStep);
-      else if (event === "final") return body as ChatReply;
-      else if (event === "error") throw new ApiError(String(body.error));
-    }
-    if (done) throw new ApiError("the answer stream ended early");
-  }
+  let answer: ChatReply | null = null;
+  return new Promise<ChatReply>((resolve, reject) => {
+    (async () => {
+      for (;;) {
+        const { value, done } = await reader.read();
+        buffer += decoder.decode(value ?? new Uint8Array(), { stream: !done });
+        let cut: number;
+        while ((cut = buffer.indexOf("\n\n")) >= 0) {
+          const block = buffer.slice(0, cut);
+          buffer = buffer.slice(cut + 2);
+          const event = /^event: (.*)$/m.exec(block)?.[1];
+          const data = /^data: (.*)$/m.exec(block)?.[1];
+          if (!event || data === undefined) continue;
+          const parsed = JSON.parse(data);
+          if (answer) onLater?.(event, parsed);
+          else if (event === "step") onStep(parsed as AgentStep);
+          else if (event === "final") { answer = parsed as ChatReply; resolve(answer); }
+          else if (event === "error") throw new ApiError(String(parsed.error));
+        }
+        if (done) {
+          if (!answer) throw new ApiError("the answer stream ended early");
+          return;
+        }
+      }
+    })().catch((e) => { if (!answer) reject(e); });
+  });
 }
 
 export function formatSize(bytes: number) {

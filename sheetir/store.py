@@ -7,8 +7,11 @@ import sqlite3
 from pathlib import Path
 
 # Bumped when the tables below change; the web UI offers to re-parse databases built with an older one.
-IR_SCHEMA = 5  # 3: meta carries parse_status, verification and load_warnings; 4: ignored_issues;
-# 5: tables.gap_rows, merges, filters (what the clean stage needs to cut tables without re-reading the file)
+IR_SCHEMA = 7  # 3: meta carries parse_status, verification and load_warnings; 4: ignored_issues;
+# 5: tables.gap_rows, merges, filters (what the clean stage needs to cut tables without re-reading the file);
+# 6: the issues table means what it reports: no unused values in plain data, one issue per constant, row_mismatch,
+# cycles only for the cells in a loop (older results are re-parsed so their issue lists agree);
+# 7: styles, cell_styles, sheet_layout (the workbook's own formatting, for the Sheets view's Excel look)
 
 SCHEMA = """
 CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT);
@@ -42,11 +45,16 @@ CREATE TABLE issues(issue_id INTEGER PRIMARY KEY, cell_id TEXT, group_id INT, ki
 -- Issues the user marked as intended: kept out of `issues`, so nothing reports them, but still queryable.
 CREATE TABLE ignored_issues(cell_id TEXT, group_id INT, kind TEXT, severity TEXT, detail TEXT, note TEXT, ignored_at TEXT);
 CREATE TABLE checks(name TEXT, passed INT, severity TEXT, detail TEXT);
+-- How Excel draws each sheet (sheetir.formatting), for showing it as it looks; nothing in the analysis reads these.
+CREATE TABLE styles(style_id INT PRIMARY KEY, spec TEXT);              -- JSON: what differs from Excel's defaults
+CREATE TABLE cell_styles(sheet TEXT, row INT, col INT, style_id INT);  -- empty cells too (a header's fill, borders)
+CREATE TABLE sheet_layout(sheet TEXT PRIMARY KEY, spec TEXT);          -- JSON: column widths, row heights, freeze...
 
 CREATE INDEX ix_edges_dst ON edges(dst_cell);
 CREATE INDEX ix_edges_src ON edges(src_id);
 CREATE INDEX ix_range_cells ON range_cells(range_id);
 CREATE INDEX ix_relations_cell ON relations(cell_id);
+CREATE INDEX ix_cell_styles ON cell_styles(sheet);
 
 -- Cell-level dependency view: precedent -> dependent, ranges expanded.
 CREATE VIEW deps AS
@@ -75,6 +83,15 @@ SELECT t.cell_id, MIN(t.depth) AS depth, c.role, c.semantic, c.formula, c.value
 FROM trace t LEFT JOIN cells c ON c.cell_id = t.cell_id
 GROUP BY t.cell_id ORDER BY depth, c.sheet, c.col, c.row, t.cell_id
 """
+
+
+def table_bodies(con: sqlite3.Connection) -> dict[int, tuple[int, int, int | None, set[int]]]:
+    """table_id -> (first body row, last body row, key column, blank rows inside the body), for a database of any IR
+    schema: those built before schema 5 have no gap_rows column (no blank rows were tolerated inside a table then)."""
+    columns = {r[1] for r in con.execute("PRAGMA table_info(tables)")}
+    gaps = "gap_rows" if "gap_rows" in columns else "NULL"
+    return {t: (r1, r2, key, set(json.loads(g or "[]"))) for t, r1, r2, key, g in con.execute(
+        f"SELECT table_id, row_start, row_end, key_col, {gaps} FROM tables")}
 
 
 def dumps(v) -> str | None:

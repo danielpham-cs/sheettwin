@@ -42,6 +42,7 @@ from openpyxl.formula import Tokenizer
 from openpyxl.formula.tokenizer import Token
 
 from .refs import Ref, num_to_col, parse_ref, quote_sheet
+from .store import table_bodies
 from .verify import NOT_UNDERSTOOD, split_id
 
 DYNAMIC = {"INDIRECT", "OFFSET"}
@@ -246,6 +247,8 @@ class Book:
             self.cells = {r[0]: {"sheet": r[1], "row": r[2], "col": r[3], "r1c1": r[4], "table_id": r[5], "group_id": r[6]}
                           for r in con.execute("SELECT cell_id, sheet, row, col, r1c1, table_id, group_id FROM cells")}
             self.fields = {(t, c): key for t, c, key in con.execute("SELECT table_id, col, r1c1 FROM fields")}
+            self.body_rows = {t: (r1, r2, gaps) for t, (r1, r2, _, gaps) in table_bodies(con).items()}
+            self.shares: dict[tuple, float] | None = None  # see pattern_share
             self.params = [c for (c,) in con.execute("SELECT cell_id FROM params")]
             self.literals: dict[str, list[float]] = {}
             for cell, v in con.execute("SELECT cell_id, value FROM literals"):
@@ -446,13 +449,29 @@ def _a1(cell: str) -> str:
     return cell.rsplit("!", 1)[1]
 
 
+def pattern_share(book: Book, table_id: int, col: int) -> float:
+    """The fraction of a table column's body formulas that follow the column's pattern (structure.STRONG_PATTERN)."""
+    if book.shares is None:  # once per book: every table column's body formulas
+        by_col: dict[tuple, list[str]] = {}
+        for c, m in book.cells.items():
+            rows = book.body_rows.get(m["table_id"])
+            if rows and c in book.formulas and rows[0] <= m["row"] <= rows[1] and m["row"] not in rows[2]:
+                by_col.setdefault((m["table_id"], m["col"]), []).append(m["r1c1"])
+        book.shares = {k: v.count(book.fields.get(k)) / len(v) for k, v in by_col.items() if book.fields.get(k)}
+    return book.shares.get((table_id, col), 0.0)
+
+
 def _follow_column(book: Book, cell: str) -> dict | None:
-    """The column's formula at `cell`, translated from the nearest cell of the same table column that follows it."""
+    """The column's formula at `cell`, translated from the nearest cell of the same table column that follows it; only
+    when the column follows one formula closely. In a column that mixes formulas (items and subtotals, several cases)
+    the most common one is no more likely to be right here than this cell's own."""
     from openpyxl.formula.translate import Translator
+
+    from .structure import STRONG_PATTERN
 
     me = book.cells.get(cell)
     key = me and book.fields.get((me["table_id"], me["col"]))
-    if not key:
+    if not key or pattern_share(book, me["table_id"], me["col"]) < STRONG_PATTERN:
         return None
     donors = [c for c, m in book.cells.items() if m["table_id"] == me["table_id"] and m["col"] == me["col"]
               and m["r1c1"] == key and c in book.formulas and c != cell]
@@ -484,10 +503,21 @@ def _input_cell(book: Book, near: str) -> tuple[str, str | None]:
     return target, label
 
 
+def literal_of(issue: dict) -> float | None:
+    """The constant a hardcoded_constant issue is about, from its detail ("literal 1.15 in … (applies to 19 cells)")."""
+    m = re.match(r"literal (\S+) in ", issue.get("detail") or "")
+    try:
+        return float(m.group(1)) if m else None
+    except ValueError:
+        return None
+
+
 def _extract_constant(book: Book, issue: dict) -> dict | None:
     m = re.match(r"literal (\S+) in ", issue["detail"] or "")
-    anchor = issue["cell"]
-    value = next((v for v in book.literals.get(anchor, []) if m and f"{v:g}" == m.group(1)), None)
+    wanted, anchor = literal_of(issue), issue["cell"]
+    # numerically, or as older results wrote it (six significant digits)
+    value = next((v for v in book.literals.get(anchor, []) if m and (
+        (wanted is not None and abs(v - wanted) <= 1e-12 * max(1.0, abs(v))) or f"{v:g}" == m.group(1))), None)
     if value is None:
         return None
     # Every formula with the anchor's pattern, not just its group: a cell that breaks a column splits it into groups
@@ -512,6 +542,35 @@ def _extract_constant(book: Book, issue: dict) -> dict | None:
         edits[c] = _render(items)
     return {"type": "extract_constant", "params": {"value": _text(value), "target": target, "label_cell": label,
                                                    "cells": len(members)}, "edits": edits}
+
+
+_ROW_DETAIL = re.compile(r"reads (?P<src>\S+) from row \d+; .*\((?P<own>\S+) here\)")
+
+
+def _own_row(book: Book, issue: dict) -> dict | None:
+    """A row_mismatch fixed: the reference to the other row pointed at the same column on the formula's own row
+    (F10 = D5*1500 -> D10*1500), keeping its `$` anchors."""
+    m = _ROW_DETAIL.match(issue.get("detail") or "")
+    cell = issue["cell"]
+    items = m and _tokens(book.formulas.get(cell, ""))
+    if not items:
+        return None
+    src, own = split_id(m["src"]), split_id(m["own"])
+    host = book.cells[cell]["sheet"]
+    hit = False
+    for tok in items:
+        if tok.type != Token.OPERAND or tok.subtype != Token.RANGE:
+            continue
+        ref = book.ref(tok.value, host)
+        if ref is not None and ref.is_cell and (ref.sheet, ref.r1, ref.c1) == src:
+            moved = Ref(ref.sheet, own[1], own[2], own[1], own[2], ref.ar1, ref.ac1, ref.ar1, ref.ac1)
+            text = moved.a1(host)
+            if "!" in tok.value and "!" not in text:
+                text = f"{quote_sheet(host)}!{text}"
+            tok.value, hit = text, True
+    if not hit:
+        return None
+    return {"type": "own_row", "params": {"from": m["src"], "to": m["own"]}, "edits": {cell: _render(items)}}
 
 
 EXACT = {"VLOOKUP": (4, "FALSE"), "HLOOKUP": (4, "FALSE"), "MATCH": (3, "0")}
@@ -554,12 +613,14 @@ def _recommend_one(book: Book, issue: dict, understood: dict[str, dict]) -> dict
             return None
         if kind in ("inconsistent_formula", "hardcoded_in_formula_column", "missing_formula"):
             return _follow_column(book, cell)
+        if kind == "row_mismatch":
+            return _own_row(book, issue)
         if kind == "hardcoded_constant":
             return _extract_constant(book, issue)
         if kind == "approximate_lookup":
             return _exact_match(book, issue)
-        if kind == "orphan":
-            return {"type": "clear", "params": {}, "edits": {cell: ""}}
+        # orphan: no fix to recommend. Clearing an unused value loses data when the mistake is the formula that should
+        # use it (a typed-over formula leaves the values it read unused), so the user decides.
         if kind == "volatile" and cell in book.values:
             return {"type": "fixed_value", "params": {"value": content(book, cell) if cell not in book.formulas
                                                        else _text(book.values[cell])},
@@ -581,13 +642,15 @@ def recommend(db: str | Path, src: str | Path | None = None) -> dict:
             continue
         rec = _recommend_one(book, issue, understood)
         cells = list(dict.fromkeys([issue["cell"], *(rec["edits"] if rec else [])]))
-        entry = {**issue, "recommendation": rec, "current": {c: content(book, c) for c in cells},
-                 "ignorable": issue["kind"] not in NOT_UNDERSTOOD}
-        if rec and editable:
-            blocked = _blocked(Path(src), [c for c in rec["edits"] if c in book.cells])
-            if blocked:
-                entry["blocked"] = blocked
-        out.append(entry)
+        out.append({**issue, "recommendation": rec, "current": {c: content(book, c) for c in cells},
+                    "ignorable": issue["kind"] not in NOT_UNDERSTOOD})
+    if editable:  # the file is read once for every recommendation
+        blocked = _blocked(Path(src), sorted({c for e in out if e["recommendation"]
+                                              for c in e["recommendation"]["edits"] if c in book.cells}))
+        for e in out:
+            hit = {c: blocked[c] for c in (e["recommendation"] or {}).get("edits", {}) if c in blocked}
+            if hit:
+                e["blocked"] = hit
     return {"can_apply": editable, "issues": out, "ignored": book.ignored}
 
 

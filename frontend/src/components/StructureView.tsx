@@ -6,8 +6,12 @@ import {
   api, colName, sheetOf, type CellDetail, type SheetCell, type SheetData, type Summary, type TableInfo, type TableSpec,
 } from "@/lib/api";
 import { apiErrorText, specToInfo, TableEditor, toSpec, type Box } from "@/components/TableEditor";
-import { useI18n } from "@/lib/i18n";
-import type { ResolveTarget } from "@/components/ResolveDialog";
+import {
+  buildLook, cellCss, edgesOf, fontFamily, HEADER_PX, rangeOf, ROWHEAD_PX, type Look, type ValueKind,
+} from "@/lib/excelLook";
+import { kindTitle, useI18n } from "@/lib/i18n";
+import { formatExcel } from "@/lib/numfmt";
+import { TechnicalDetail, type ResolveTarget } from "@/components/ResolveDialog";
 
 const MAX_ROWS = 400;
 const MAX_COLS = 52;
@@ -16,14 +20,17 @@ const TABLE_COLORS = ["#9085e9", "#d55181", "#2bb3a3", "#7c93c9", "#9bbf3b", "#c
 const tableColor = (t: { table_id: number }) => TABLE_COLORS[(t.table_id - 1) % TABLE_COLORS.length];
 const SEV_RING = { high: "#d03b3b", medium: "#fab219" } as const;
 
-type Mode = "structure" | "roles";
+type Mode = "structure" | "roles" | "excel";
+const ERROR = /^#(NULL!|DIV\/0!|VALUE!|REF!|NAME\?|NUM!|N\/A|SPILL!|CALC!|GETTING_DATA)$/;
 type Part = "hdr" | "body" | "tot";
 type Slot = { t: TableInfo; part: Part; top: boolean; bottom: boolean; left: boolean; right: boolean };
 
 const tableTop = (t: TableInfo) => t.header_top || t.header_row || t.row_start;
 const tableBottom = (t: TableInfo) => t.total_row || t.row_end;
 const rangeA1 = (t: TableInfo) => `${colName(t.col_start)}${tableTop(t)}:${colName(t.col_end)}${tableBottom(t)}`;
-const shown = (c: SheetCell) => (c.vtype === "formula" ? c.cached : c.value);
+// A formula's value: the one Excel saved, else the one SheetTwin computes (a file another program wrote has none).
+const shown = (c: SheetCell) => (c.vtype === "formula" ? c.cached ?? c.computed : c.value);
+const hasValue = (c: SheetCell) => shown(c) !== null && shown(c) !== undefined;
 
 function fmt(v: unknown, nf?: string | null) {
   if (v === null || v === undefined) return "";
@@ -124,6 +131,11 @@ export function StructureView({ workbookId, summary, focusCell, onTraceGraph, on
   // Large sheets are drawn in a window of MAX_ROWS × MAX_COLS; it moves so a cell opened from elsewhere is in it.
   const anchor = useMemo(() => (selected && sheet && sheetOf(selected) === sheet ? posOf(selected) : null), [selected, sheet]);
   const grid = useMemo(() => (sd && shownTables ? buildGrid(sd, shownTables, anchor) : null), [sd, shownTables, anchor]);
+  // The workbook's own formatting (Excel mode): what is drawn, and where frozen rows and columns stay.
+  const look = useMemo(() => (sd?.format ? buildLook(sd.format) : null), [sd]);
+  const excel = mode === "excel" && !!look && !editing;
+  const view: Mode = excel ? "excel" : mode === "excel" ? "structure" : mode; // Excel mode needs formatting to draw
+  const frame = useMemo(() => (grid ? frameOf(grid, excel ? look : null) : null), [grid, excel, look]);
 
   if (!workbookId || !summary) {
     return <div className="grid flex-1 place-items-center text-sm text-zinc-500">{t.sheets.empty}</div>;
@@ -201,12 +213,16 @@ export function StructureView({ workbookId, summary, focusCell, onTraceGraph, on
             {t.sheets.formulas}
           </label>
           <div className="flex rounded-md border border-white/10 bg-white/[0.03] p-0.5">
-            {(["structure", "roles"] as const).map((m) => (
-              <button key={m} onClick={() => setMode(m)} title={m === "structure" ? t.sheets.structureHint : t.sheets.rolesHint}
-                className={`rounded-lg px-3 py-1 text-xs transition ${mode === m ? "bg-white/10 text-white" : "text-zinc-400 hover:text-zinc-200"}`}>
-                {m === "structure" ? t.sheets.structure : t.sheets.roles}
-              </button>
-            ))}
+            {(["structure", "roles", "excel"] as const).map((m) => {
+              const off = m === "excel" && (!sd?.format || editing); // a result parsed before SheetIR kept formatting
+              return (
+                <button key={m} onClick={() => setMode(m)} disabled={off}
+                  title={m === "structure" ? t.sheets.structureHint : m === "roles" ? t.sheets.rolesHint : sd && !sd.format ? t.sheets.excelStale : t.sheets.excelHint}
+                  className={`rounded-lg px-3 py-1 text-xs transition disabled:cursor-not-allowed disabled:opacity-40 ${view === m ? "bg-white/10 text-white" : "text-zinc-400 enabled:hover:text-zinc-200"}`}>
+                  {m === "structure" ? t.sheets.structure : m === "roles" ? t.sheets.roles : t.sheets.excel}
+                </button>
+              );
+            })}
           </div>
         </div>
 
@@ -228,32 +244,38 @@ export function StructureView({ workbookId, summary, focusCell, onTraceGraph, on
           ) : <span className="text-zinc-500">{t.sheets.noTables}</span>)}
         </div>
 
-        <Legend mode={mode} />
+        {excel ? <p className="mb-2 text-xs text-zinc-500">{t.sheets.excelLegend}</p> : <Legend mode={view} />}
 
-        <div ref={gridRef} className={`sgrid min-h-0 flex-1 overflow-auto rounded-lg border bg-surface/90 ${editing ? "editing border-blue-400/40" : "border-white/[0.07]"}`}>
+        <div ref={gridRef} className={`sgrid min-h-0 flex-1 overflow-auto rounded-lg border bg-surface/90 ${excel ? "excel" : ""} ${editing ? "editing border-blue-400/40" : "border-white/[0.07]"}`}>
           {error && <p className="p-4 text-sm text-rose-300">{error}</p>}
           {!sd && !error && <div className="grid h-40 place-items-center"><Loader2 className="size-5 animate-spin text-zinc-500" /></div>}
-          {sd && grid && (
+          {sd && grid && frame && (
             <>
-              <table>
+              <table style={excel && look ? { width: frame.width, fontFamily: fontFamily(look.font[0]), fontSize: `${look.font[1]}pt` } : undefined}>
+                {excel && look && (
+                  <colgroup>
+                    <col style={{ width: ROWHEAD_PX }} />
+                    {frame.cols.map((c) => <col key={c} style={{ width: look.colPx(c) }} />)}
+                  </colgroup>
+                )}
                 <thead>
                   <tr>
                     <th />
-                    {Array.from({ length: grid.nC }, (_, i) => <th key={i}>{colName(grid.c0 + i)}</th>)}
+                    {frame.cols.map((c) => <th key={c} style={frame.left.has(c) ? { left: frame.left.get(c), zIndex: 8 } : undefined}>{colName(c)}</th>)}
                   </tr>
                 </thead>
                 <tbody>
-                  {Array.from({ length: grid.nR }, (_, ri) => {
-                    const r = grid.r0 + ri;
+                  {frame.rows.map((r, ri) => {
                     return (
-                      <tr key={r}>
-                        <th className="rh">{r}</th>
-                        {Array.from({ length: grid.nC }, (_, ci) => {
-                          const c = grid.c0 + ci;
+                      <tr key={r} style={excel && look ? { height: look.rowPx(r) } : undefined}>
+                        <th className="rh" style={frame.top.has(r) ? { top: frame.top.get(r), zIndex: 6 } : undefined}>{r}</th>
+                        {frame.cols.map((c, ci) => {
                           const cell = grid.byPos.get(`${r}:${c}`);
-                          const slot = grid.tables.get(`${r}:${c}`);
+                          const slot = excel ? undefined : grid.tables.get(`${r}:${c}`);
+                          const xl = excel && look ? excelCell(look, grid, frame, ri, ci, showFormulas) : undefined;
+                          if (xl === null) return null; // inside a merged range, drawn by its top-left cell
                           return (
-                            <GridCell key={c} r={r} c={c} cell={cell} slot={slot} mode={mode} showFormulas={showFormulas}
+                            <GridCell key={c} r={r} c={c} cell={cell} slot={slot} mode={view} showFormulas={showFormulas} xl={xl}
                               editing={editing} inSel={!!sel && r >= sel.r1 && r <= sel.r2 && c >= sel.c1 && c <= sel.c2}
                               onDown={dragStart} onOver={dragOver}
                               severity={cell ? grid.issues.get(cell.cell_id) : undefined}
@@ -325,6 +347,10 @@ function buildGrid(sd: SheetData, shownTables: TableInfo[], anchor: { row: numbe
   let extentR = 1, extentC = 1;
   for (const c of sd.cells) { if (c.row > extentR) extentR = c.row; if (c.col > extentC) extentC = c.col; }
   for (const x of shownTables) { extentR = Math.max(extentR, tableBottom(x)); extentC = Math.max(extentC, x.col_end); }
+  for (const ref of sd.format?.merges ?? []) { // a title merged across the sheet reaches past its one value
+    const m = rangeOf(ref);
+    if (m) { extentR = Math.max(extentR, m.r2); extentC = Math.max(extentC, m.c2); }
+  }
   // An opened cell may be empty and past the last stored one; still draw it.
   if (anchor) { extentR = Math.max(extentR, anchor.row); extentC = Math.max(extentC, anchor.col); }
   const r0 = windowStart(extentR, MAX_ROWS, anchor?.row), c0 = windowStart(extentC, MAX_COLS, anchor?.col);
@@ -335,15 +361,90 @@ function buildGrid(sd: SheetData, shownTables: TableInfo[], anchor: { row: numbe
   };
 }
 
+type Grid = ReturnType<typeof buildGrid>;
+type Frame = ReturnType<typeof frameOf>;
+
+/** The rows and columns drawn; in Excel mode without the hidden ones, with where frozen rows and columns stay (their
+ * offsets from the top and left: kept in view only when the window starts at the top of the sheet). */
+function frameOf(grid: Grid, look: Look | null) {
+  const span = (from: number, n: number) => Array.from({ length: n }, (_, i) => from + i);
+  const rows = span(grid.r0, grid.nR).filter((r) => !look?.hiddenRows.has(r));
+  const cols = span(grid.c0, grid.nC).filter((c) => !look?.hiddenCols.has(c));
+  const top = new Map<number, number>(), left = new Map<number, number>();
+  if (!look) return { rows, cols, top, left, width: 0 };
+  if (grid.r0 === 1) {
+    let y = HEADER_PX;
+    for (const r of rows) { if (r > look.freeze[0]) break; top.set(r, y); y += look.rowPx(r); }
+  }
+  if (grid.c0 === 1) {
+    let x = ROWHEAD_PX;
+    for (const c of cols) { if (c > look.freeze[1]) break; left.set(c, x); x += look.colPx(c); }
+  }
+  return { rows, cols, top, left, width: cols.reduce((n, c) => n + look.colPx(c), ROWHEAD_PX) };
+}
+
+/** A cell drawn as Excel draws it. */
+type XlCell = { css: React.CSSProperties; text: string; rowSpan: number; colSpan: number; spill?: number; formula: boolean };
+
+/** The cell at the `ri`-th drawn row and `ci`-th drawn column in Excel mode: its text under its number format, its
+ * style and edges, its span when it starts a merged range, and how far its text runs on over the empty cells to its
+ * right. null for a cell inside a merged range, which its top-left cell covers. */
+function excelCell(look: Look, grid: Grid, frame: Frame, ri: number, ci: number, showFormulas: boolean): XlCell | null {
+  const { rows, cols } = frame;
+  const r = rows[ri], c = cols[ci], key = `${r}:${c}`;
+  const owner = look.covered.get(key);
+  if (owner) {
+    const [ar, ac] = owner.split(":").map(Number);
+    if (rows.includes(ar) && cols.includes(ac)) return null;
+  }
+  const merged = look.anchors.get(key);
+  let rs = 1, cs = 1;
+  if (merged) {
+    while (ri + rs < rows.length && rows[ri + rs] <= merged.r2) rs++;
+    while (ci + cs < cols.length && cols[ci + cs] <= merged.c2) cs++;
+  }
+  const cell = grid.byPos.get(key);
+  const v = cell ? shown(cell) : undefined;
+  const formula = !!cell && cell.vtype === "formula" && (showFormulas || !hasValue(cell));
+  const out = formula ? { text: cell!.formula ?? "", color: undefined } : formatExcel(v, cell?.number_format, cell?.vtype);
+  const kind: ValueKind = formula ? "text"
+    : typeof v === "number" || cell?.vtype === "date" || (typeof v === "string" && cell?.vtype === "formula" && /^\d{4}-\d{2}-\d{2}/.test(v)) ? "number"
+    : typeof v === "boolean" || (typeof v === "string" && ERROR.test(v)) ? "center" : "text";
+  const style = look.style(r, c);
+  const edges = edgesOf(look, r, c, merged?.r2 ?? r, merged?.c2 ?? c, cols[ci + cs], rows[ri + rs], ri === 0, ci === 0);
+  const css = cellCss(look, style, edges, kind, out.color);
+  const t = frame.top.get(r), l = frame.left.get(c);
+  // Layers, bottom up: cells; text running on (1); frozen cells (2), their text running on (3); the frozen corner
+  // (4); row numbers (5, frozen 6); column letters (7, frozen 8); the top-left corner (9). globals.css has the headers.
+  if (t !== undefined || l !== undefined) {
+    Object.assign(css, { position: "sticky", top: t, left: l, zIndex: t !== undefined && l !== undefined ? 4 : 2 });
+    css.background ??= "#fff";
+  }
+  // Text runs on over empty cells to its right, as far as the next cell with a value (Excel clips it there).
+  let spill: number | undefined;
+  if (kind === "text" && !formula && out.text && !style?.wrap && css.textAlign === "left" && !merged) {
+    const empty = (cc: number) => {
+      const next = grid.byPos.get(`${r}:${cc}`);
+      // a formula stops it even when its result is empty text, as in Excel
+      return (!next || (!hasValue(next) && next.vtype !== "formula")) && !look.covered.has(`${r}:${cc}`) && !look.anchors.has(`${r}:${cc}`);
+    };
+    let w = look.colPx(c), k = ci + 1;
+    while (k < cols.length && k < ci + 16 && empty(cols[k]) && frame.left.has(cols[k]) === frame.left.has(c)) { w += look.colPx(cols[k]); k++; }
+    if (k > ci + 1) spill = w - 6;
+  }
+  return { css, text: out.text, rowSpan: rs, colSpan: cs, spill, formula };
+}
+
 type CellProps = {
-  r: number; c: number; editing: boolean; inSel: boolean;
+  r: number; c: number; editing: boolean; inSel: boolean; xl?: XlCell;
   onDown: (r: number, c: number) => void; onOver: (r: number, c: number) => void;
   cell?: SheetCell; slot?: Slot; mode: Mode; showFormulas: boolean; severity?: "high" | "medium" | "low";
   param?: SheetData["params"][number]; selected: boolean; precedent: boolean; inGroup: boolean; focused: boolean;
   onClick?: () => void;
 };
 
-function GridCell({ r, c, editing, inSel, onDown, onOver, cell, slot, mode, showFormulas, severity, param, selected, precedent, inGroup, focused, onClick }: CellProps) {
+function GridCell({ r, c, editing, inSel, xl, onDown, onOver, cell, slot, mode, showFormulas, severity, param, selected, precedent, inGroup, focused, onClick }: CellProps) {
+  if (xl) return <ExcelGridCell {...{ xl, cell, severity, selected, precedent, inGroup, inSel, onClick: editing ? undefined : onClick }} />;
   const cls: string[] = [];
   const shadows: string[] = [];
   const style: React.CSSProperties & Record<string, string> = {};
@@ -375,13 +476,31 @@ function GridCell({ r, c, editing, inSel, onDown, onOver, cell, slot, mode, show
     : {};
   if (!cell) return <td className={cls.join(" ")} style={style} data-sel={selected || undefined} {...mouse} />;
 
-  const formulaShown = cell.vtype === "formula" && (showFormulas || cell.cached === null || cell.cached === undefined);
+  const formulaShown = cell.vtype === "formula" && (showFormulas || !hasValue(cell));
   if (formulaShown) cls.push("f");
   return (
     <td className={cls.join(" ")} style={style} data-id={cell.cell_id}
       data-t0={slot && slot.top && slot.left ? slot.t.table_id : undefined}
       title={cell.semantic || (param ? `params.${param.name}` : cell.a1)} onClick={editing ? undefined : onClick} {...mouse}>
       {formulaShown ? (showFormulas ? cell.formula : `ƒ ${cell.formula?.slice(1)}`) : fmt(shown(cell), cell.number_format)}
+    </td>
+  );
+}
+
+/** A cell in Excel mode: the workbook's own look, with SheetTwin's marks (issue ring, selection, the selected cell's
+ * inputs and calculation) drawn over it. */
+function ExcelGridCell({ xl, cell, severity, selected, precedent, inGroup, inSel, onClick }: {
+  xl: XlCell; cell?: SheetCell; severity?: "high" | "medium" | "low"; selected: boolean; precedent: boolean; inGroup: boolean;
+  inSel: boolean; onClick?: () => void;
+}) {
+  const cls = [selected && "sel", precedent && "prec", inGroup && "grp", inSel && "insel", xl.formula && "f"].filter(Boolean).join(" ");
+  const style: React.CSSProperties = { ...xl.css };
+  if (severity === "high" || severity === "medium") style.boxShadow = `inset 0 0 0 2px ${SEV_RING[severity]}`;
+  if (xl.spill) { style.overflow = "visible"; style.zIndex = style.zIndex === undefined ? 1 : style.zIndex === 2 ? 3 : style.zIndex; }
+  return (
+    <td className={cls || undefined} style={style} rowSpan={xl.rowSpan > 1 ? xl.rowSpan : undefined} colSpan={xl.colSpan > 1 ? xl.colSpan : undefined}
+      data-id={cell?.cell_id} data-sel={(!cell && selected) || undefined} title={cell ? cell.semantic || cell.a1 : undefined} onClick={onClick}>
+      {xl.spill ? <div style={{ width: xl.spill, overflow: "hidden" }}>{xl.text}</div> : xl.text}
     </td>
   );
 }
@@ -425,6 +544,14 @@ function whereText(t: ReturnType<typeof useI18n>["t"], c: SheetCell, sd: SheetDa
   return w.body(tb.name, key ? `“${fmt(shown(key))}”` : String(c.row), f?.name ?? colName(c.col), f?.kind === "derived");
 }
 
+/** A formula cell's value in the inspector, saying where it comes from when Excel saved none. */
+function FormulaValue({ c, computed }: { c: CellDetail["cell"]; computed: unknown }) {
+  const s = useI18n().t.sheets;
+  if (c.cached !== null && c.cached !== undefined) return <>{fmt(c.cached, c.number_format)}</>;
+  if (computed === null || computed === undefined) return <span className="text-zinc-500">{s.notCalculated}</span>;
+  return <>{fmt(computed, c.number_format)} <span className="block text-[11px] text-zinc-500">{s.computed}</span></>;
+}
+
 function CellInspector({ detail, sheet, onCell, onTraceGraph, onAsk, onResolve }: {
   detail: CellDetail; sheet: SheetData; onCell: (id: string) => void; onTraceGraph: (c: string) => void; onAsk: (c: string) => void;
   onResolve: (target: ResolveTarget) => void;
@@ -454,7 +581,7 @@ function CellInspector({ detail, sheet, onCell, onTraceGraph, onAsk, onResolve }
             <dt className="text-zinc-500">{s.pattern}</dt>
             <dd className="break-all font-mono text-[12.5px] text-zinc-300">{c.r1c1} <span className="font-sans text-[11px] text-zinc-500">({s.patternHint})</span></dd>
             <dt className="text-zinc-500">{s.value}</dt>
-            <dd className="text-zinc-200">{c.cached === null || c.cached === undefined ? <span className="text-zinc-500">{s.notCalculated}</span> : fmt(c.cached, c.number_format)}</dd>
+            <dd className="text-zinc-200"><FormulaValue c={c} computed={sheet.cells.find((x) => x.cell_id === c.cell_id)?.computed} /></dd>
           </>
         ) : c.vtype ? (
           <>
@@ -490,14 +617,14 @@ function CellInspector({ detail, sheet, onCell, onTraceGraph, onAsk, onResolve }
             {detail.issues.map((i, n) => (
               <div key={n} className="rounded-r-lg border-l-2 bg-white/[0.03] px-3 py-2" style={{ borderColor: i.severity === "high" ? SEV_RING.high : i.severity === "medium" ? SEV_RING.medium : "#898781" }}>
                 <div className="flex items-center gap-2">
-                  <span className="text-[13px] font-medium text-zinc-100">{i.kind.replace(/_/g, " ")}</span>
+                  <span className="text-[13px] font-medium text-zinc-100">{kindTitle(t, i.kind)}</span>
                   <button onClick={() => onResolve({ cell: c.cell_id, kind: i.kind, detail: i.detail })}
                     className="ml-auto rounded-md bg-white/5 px-2 py-0.5 text-[11px] text-zinc-200 ring-1 ring-white/10 hover:bg-white/10">
                     {t.issues.resolve}
                   </button>
                 </div>
                 <div className="mt-0.5 text-xs text-zinc-400">{t.issueHelp[i.kind] ?? ""}</div>
-                <div className="mt-1 break-all font-mono text-[11.5px] text-zinc-500">{i.detail}</div>
+                <TechnicalDetail label={t.issues.technical} detail={i.detail} />
               </div>
             ))}
           </div>

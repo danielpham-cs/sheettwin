@@ -115,6 +115,8 @@ class Engine:
         self.twin.compile()
         self._lock = threading.Lock()
         self._base: dict | None = None
+        self._known: dict | None = None  # see reference_base
+        self._known_lock = threading.Lock()
         self._edges: dict | None = None
         con = sqlite3.connect(f"file:{self.db.as_posix()}?mode=ro", uri=True)
         try:
@@ -243,6 +245,36 @@ class Engine:
                 self._base = self.twin.model().compute_all(self.twin.order)
             return self._base
 
+    def unknown(self) -> list:
+        """Formula cells whose value with no change the twin does not know: it cannot recompute them (or a cell they
+        read) and Excel saved no value for them, as in a file Excel never calculated (=INDIRECT(...))."""
+        tw = self.twin
+        return [ck for ck in tw.group_of if self.status.get(ck) == "not_recomputed" and tw.baseline.get(ck) is None]
+
+    def reference_base(self, reference) -> dict:
+        """The values another engine computes for the `unknown` cells ({cell: value}): `reference` is given them as
+        (sheet, row, col) and asked once per engine (sheetir.twin.reference_values, pycel on the workbook file).
+        {} without one."""
+        if reference is None:
+            return {}
+        with self._known_lock:
+            if self._known is None:
+                unknown = self.unknown()
+                try:
+                    got = (reference(unknown) or {}) if unknown else {}
+                except Exception:  # noqa: BLE001 - values to show are a convenience, never a reason to fail
+                    got = {}
+                self._known = {ck: got[ck] for ck in unknown if got.get(ck) is not None}
+            return self._known
+
+    def shown_values(self, reference=None) -> dict:
+        """Every formula cell's value with no change, as a screen shows it: the twin's, except for a cell whose value
+        the twin does not know (`unknown`), which has the reference's value or is left out."""
+        unknown = set(self.unknown())
+        out = {ck: v for ck, v in self.base().items() if ck not in unknown}
+        out.update(self.reference_base(reference))
+        return out
+
     def _changes(self, changes: dict) -> dict:
         if not isinstance(changes, dict):
             raise WhatIfError("changes must be an object: {cell id: new value}")
@@ -370,6 +402,76 @@ class Engine:
             "trust": self.trust(),
             "fingerprint": fingerprint(values),
         }
+
+    def preview(self, edits: dict, reference=None) -> dict:
+        """The workbook recomputed with cells' contents replaced as typed in Excel ("=..." a formula, "" clears),
+        without touching the file: what a fix would do before it is applied. A new formula is translated like any
+        group's (sheetir.transpile); one the twin cannot evaluate is refused with the reason. Lists each edited cell,
+        then every formula cell whose value changes (outputs first), before and after.
+
+        A cell the twin cannot recompute keeps the value Excel saved; in a file Excel never calculated it has none, so
+        its value before the edits is unknown (=INDIRECT(...) about to be replaced). It is then taken from `reference`
+        (see reference_base) and marked "base_from": "reference"."""
+        from .transpile import Untranslatable, _Names, translate_formula
+
+        if not isinstance(edits, dict) or not edits:
+            raise WhatIfError("edits must be an object: {cell id: contents}")
+        if len(edits) > MAX_CHANGES:
+            raise WhatIfError(f"at most {MAX_CHANGES} cells per preview")
+        tw = self.twin
+        if not tw.functions and tw.translated:
+            tw.compile()
+        names = _Names(tw.names, tw.sheets)
+        formulas = {ck: (tw.functions.get(gid), tw.baseline.get(ck)) for ck, gid in tw.group_of.items()}
+        constants = dict(tw.constants)
+        edited = []
+        for cell, content in edits.items():
+            ck = self.key(cell)
+            text = "" if content is None else str(content).strip()
+            if text.startswith("=") and len(text) > 1:
+                try:
+                    expr, _ = translate_formula(text, ck[0], ck[1], ck[2], names)
+                except Untranslatable as exc:
+                    raise WhatIfError(f"{self.cell_id(ck)}: the twin cannot compute {text} ({exc.reason})") from exc
+                except Exception as exc:  # noqa: BLE001 - a formula the parser rejects
+                    raise WhatIfError(f"{self.cell_id(ck)}: {text} cannot be read ({type(exc).__name__})") from exc
+                ns: dict = {"xl": xl}
+                exec(compile(f"def f(m, row, col):\n    return {expr}\n", "<preview>", "exec"), ns)  # noqa: S102
+                formulas[ck] = (ns["f"], None)
+                constants.pop(ck, None)
+            else:
+                formulas.pop(ck, None)
+                constants[ck] = typed(text)
+            edited.append(ck)
+        m = xl.Model(constants, formulas, tw.extent)
+        base = self.base()
+        after = {ck: m.c(*ck) for ck in edited}
+        values = m.compute_all([ck for ck in tw.order if ck in formulas])
+        changed = [ck for ck in tw.order if ck not in after and ck in values and not xl.same(base.get(ck), values[ck])]
+        before = {ck: base.get(ck) if ck in tw.group_of else tw.constants.get(ck) for ck in [*edited, *changed]}
+        unknown = [ck for ck in before if self.status.get(ck) == "not_recomputed" and tw.baseline.get(ck) is None]
+        ref = self.reference_base(reference) if unknown else {}
+        known = {ck: ref[ck] for ck in unknown if ck in ref}
+        if known:
+            before.update(known)
+            # a cell whose value, now known, is what the edits give it does not change after all
+            changed = [ck for ck in changed if ck not in known or not xl.same(known[ck], values[ck])]
+        changed.sort(key=lambda ck: tw.roles.get(ck) != "output")
+
+        def row(ck, new, is_edit):
+            return {**self._entry(ck, before[ck], new), "edited": is_edit,
+                    **({"base_from": "reference"} if ck in known else {})}
+
+        rows = [row(ck, after[ck], True) for ck in edited]
+        rows += [row(ck, values[ck], False) for ck in changed[:MAX_LISTED]]
+        notices = []
+        stale = {ck for ck in tw.group_of if self.status[ck] == "not_recomputed"}
+        if stale & self._closure(set(edited)):
+            notices.append({"code": "untranslated_reads", "n": len(stale & self._closure(set(edited)))})
+        if self.check["status"] == "not_run":
+            notices.append({"code": "not_checked", "n": 0})
+        return {"cells": rows, "n_changed": len(changed), "truncated": len(changed) > MAX_LISTED,
+                "notices": notices, "trust": self.trust()}
 
     # ---- what a cell reads --------------------------------------------------------------------------------------
 

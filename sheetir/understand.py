@@ -18,6 +18,7 @@ import sqlite3
 
 from openpyxl.utils import get_column_letter, range_boundaries
 
+from .explain import digest
 from .llm import LLM, LLMError
 from .sketch import sketch
 
@@ -134,9 +135,25 @@ Write the answer from the result only. Every number in the answer must appear in
 they appear there, and do not compute new ones (no sums, differences or percentages of your own). Mention every row the
 question asks for. If the result is empty, say that no matching data was found, not that none exists."""
 
-# The full issue list, with counts computed here so that "how many" questions are answered from data, not by the model.
+# The full issue list (the issues route now answers from sheetir.explain.digest; kept for scripts that list issues).
 ISSUES_SQL = ("SELECT cell_id, kind, severity, detail FROM issues "
               "ORDER BY CASE severity WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END, cell_id")
+
+# Questions about issues are answered from SheetIR's summary of them (sheetir.explain.digest): counts, the likely
+# mistakes explained in plain words with A1 formulas, and what else is worth a look. Never the detector's raw rows.
+ISSUE_RULES = """
+The material ends with a summary of the problems the checker found in this workbook. Write for someone who uses Excel
+but is not a programmer. Name the checker SheetTwin if you need to, never SheetIR, and call the page that lists the
+problems the Issues page (「問題」頁面 in Chinese).
+- If the question asks for something specific (one kind of problem, a sheet, a cell, a count), answer exactly that from
+  the summary, briefly.
+- Otherwise, first say how many likely mistakes were found (likely_mistakes_total), or that none were. Then go through
+  likely_mistakes, most important first, as a short numbered list: what is wrong (its explanation), what it affects
+  (affects) and what to do (fix). Then say in one or two sentences what else is worth a look (worth_a_look), with the
+  counts. End with one sentence saying that the Issues page lists every item, with a suggested fix where there is one.
+- Write cell addresses and formulas exactly as the summary gives them, formulas inside their backticks. Never use R1C1
+  notation (such as RC[-1]) or internal names with underscores (such as hardcoded_constant).
+- Every number in the answer must appear in the summary."""
 
 NO_RESULTS = {
     "en": "Note: this file stores no formula results (it was not saved by Excel), so questions about computed columns "
@@ -248,7 +265,7 @@ def ask(con: sqlite3.Connection, question: str, llm: LLM, lang: str = "en", proj
     if route not in ("structure", "data", "issues"):
         route = "data" if sql else "structure"
     if route == "issues":
-        sql = ISSUES_SQL
+        sql = ""  # answered from SheetIR's summary of the issues, below
     elif route == "data" and not sql:
         # enforced here, not left to the prompt: a question about rows is never answered from the sample rows
         again = llm.json(SYSTEM + PLAN_RULES + rule, f"{ask_q}\n\nThis question is about the table data, so it needs a "
@@ -259,15 +276,22 @@ def ask(con: sqlite3.Connection, question: str, llm: LLM, lang: str = "en", proj
         route = "data"  # the model wrote a query after all: answer from its result
 
     columns, rows, extra = [], [], ()
-    if route == "data" and not sql:
+    if route == "issues":
+        # the summary says all the answer needs; the sketch's R1C1 patterns would only invite the model to quote them
+        data = json.dumps(digest(con, "zh" if lang == "zh" else "en"), ensure_ascii=False)
+        sources = [question, project_context, data]
+        answer_q = (f"{project_context}\n\n" if project_context else "") + (
+            f"# Question\n{question}\n\n# Problems found (SheetIR's summary)\n{data}")
+        answer = llm.json(SYSTEM + ISSUE_RULES + rule, answer_q, ANSWER_SCHEMA, "answer")["answer"].strip()
+    elif route == "data" and not sql:
         answer, sources = NO_QUERY[lang], []
     elif sql:
         # one revision when a query of the model's fails or finds nothing: an empty result is more often a wrong
         # query than a fact
-        for attempt in range(1 if route == "issues" else 2):
+        for attempt in range(2):
             try:
                 columns, rows = _rows(con, sql)
-                problem = None if rows or attempt or route == "issues" else "returned no rows"
+                problem = None if rows or attempt else "returned no rows"
             except (sqlite3.Error, ValueError) as e:
                 columns, rows, problem = [], [], f"failed: {e}"
             if not problem:
@@ -280,12 +304,6 @@ def ask(con: sqlite3.Connection, question: str, llm: LLM, lang: str = "en", proj
             sql = fix["sql"].strip()
         result = {"columns": columns, "rows": rows, "row_count": len(rows)}
         extra = (len(rows),)
-        if route == "issues":
-            result["counts"] = {"by_severity": {}, "by_kind": {}}
-            for _, kind, severity, _ in rows:
-                for key, v in (("by_severity", severity), ("by_kind", kind)):
-                    result["counts"][key][v] = result["counts"][key].get(v, 0) + 1
-            extra += tuple(n for d in result["counts"].values() for n in d.values())
         data = json.dumps(result, ensure_ascii=False, default=str)
         sources = [question, project_context, data]
         answer_q = f"{ask_q}\n\n# Query\n{sql}\n\n# Result (JSON)\n{data}"
@@ -300,7 +318,7 @@ def ask(con: sqlite3.Connection, question: str, llm: LLM, lang: str = "en", proj
                           ANSWER_SCHEMA, "answer")["answer"].strip()
     ungrounded = ungrounded_numbers(answer, sources, extra) if sources else []
     if ungrounded:
-        answer = llm.json(SYSTEM + (ANSWER_RULES if sql else "") + rule,
+        answer = llm.json(SYSTEM + (ANSWER_RULES if sql else ISSUE_RULES if route == "issues" else "") + rule,
                           f"{answer_q}\n\n# Your answer\n{answer}\n\nThese numbers in your answer do not appear in the "
                           f"material above: {', '.join(ungrounded)}. Rewrite the answer using only numbers that appear "
                           "there.", ANSWER_SCHEMA, "answer")["answer"].strip()

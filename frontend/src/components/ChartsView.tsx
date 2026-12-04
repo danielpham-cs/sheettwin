@@ -8,7 +8,7 @@ import {
   type TooltipContentProps,
 } from "recharts";
 import { api, type ChartData, type ChartField } from "@/lib/api";
-import { useI18n } from "@/lib/i18n";
+import { kindTitle, useI18n } from "@/lib/i18n";
 import { useChartPalette } from "@/lib/theme";
 
 // Categorical palette and chart ink: useChartPalette() (lib/theme.ts), light or dark steps by theme.
@@ -273,7 +273,7 @@ export function ChartsView({ workbookId, workbookName }: { workbookId: string | 
     const n = data.severity.find((x) => x.severity === s)?.n;
     return n ? [{ name: t.charts.sev[s], value: n, fill: SEV[s], sev: s }] : [];
   });
-  const kinds: Datum[] = data.kinds.map((k) => ({ name: k.kind, value: k.n, fill: SEV[k.severity] }));
+  const kinds: Datum[] = data.kinds.map((k) => ({ name: kindTitle(t, k.kind), value: k.n, fill: SEV[k.severity] }));
   const totalIssues = severity.reduce((s, d) => s + d.value, 0);
   const formulas = data.sheets.reduce((s, x) => s + x.formulas, 0);
   const cells = data.sheets.reduce((s, x) => s + x.cells, 0);

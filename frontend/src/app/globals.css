@@ -163,4 +163,15 @@ body {
 
 /* Fixing tables: dragging selects a range */
 .sgrid.editing td { cursor: crosshair; user-select: none; }
+/* Excel mode: the workbook's own look on white paper, whatever the app's theme (src/lib/excelLook.ts sets each cell). */
+.sgrid.excel { background: #fff; color-scheme: light; }
+.sgrid.excel table { table-layout: fixed; color: #000; background: #fff; }
+.sgrid.excel th { height: 20px; padding: 0 4px; background: #f3f3f3; color: #616161; font: 500 11px/1 var(--font-sans); border-right: 1px solid #d0d0d0; border-bottom: 1px solid #d0d0d0; z-index: 7; overflow: hidden; }
+.sgrid.excel th.rh { z-index: 5; text-align: center; }
+.sgrid.excel thead th:first-child { z-index: 9; }
+.sgrid.excel td { color: inherit; max-width: none; min-width: 0; padding: 0 3px; line-height: 1.2; text-overflow: clip; vertical-align: bottom; font-size: inherit; }
+.sgrid.excel td[data-id]:hover { filter: none; background-image: linear-gradient(rgb(0 0 0 / 0.05), rgb(0 0 0 / 0.05)); }
+.sgrid.excel td.f { font-family: var(--font-mono); font-size: 10.5px; color: #555; }
+.sgrid.excel td.sel { outline: 2px solid #1a73e8; outline-offset: -2px; }
+.sgrid.excel td.prec { outline: 2px dashed #0891b2; outline-offset: -3px; }
 .sgrid td.insel { background-image: linear-gradient(rgb(59 130 246 / 0.25), rgb(59 130 246 / 0.25)); outline: 1px solid rgb(59 130 246 / 0.7); outline-offset: -1px; }

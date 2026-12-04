@@ -45,7 +45,7 @@ def test_summary_has_per_sheet_stats(client, wid):
     assert not s["stale"] and s["table_scorer"] == "hand"
     stats = {x["sheet"]: x for x in s["sheet_stats"]}
     assert stats["Quote"]["tables"] == 1 and stats["Quote"]["issues_high"] == 2
-    assert s["counts"]["issues"] == 9 and s["counts"]["edges"] > 0
+    assert s["counts"]["issues"] == 7 and s["counts"]["edges"] > 0
 
 
 def test_sheet_carries_tables_and_params(client, wid):
@@ -116,6 +116,57 @@ def test_ignored_issues_stop_being_reported_and_carry_over(client, wid):
     assert _issue(client, wid, "Report!B1", "volatile")
 
 
+def test_resolve_explains_every_issue_in_both_languages(client, wid):
+    issues = client.get(f"/api/workbooks/{wid}/resolve").json()["issues"]
+    assert issues and all(i["explain"][lang]["text"] for i in issues for lang in ("en", "zh"))
+    assert not any("RC[" in i["explain"]["en"]["text"] for i in issues)
+    i13 = next(i for i in issues if i["cell"] == "Quote!I13")
+    assert i13["explain"]["en"]["title"] == "Inconsistent formula in a column"
+    assert "Report!B3 (Lowest margin)" in i13["explain"]["en"]["impact"]
+
+
+def test_resolve_draws_each_issue_in_place_and_previews_its_fix(client, wid):
+    i13 = _issue(client, wid, "Quote!I13", "inconsistent_formula")
+    assert i13["grid"]["focus"] == "I13" and i13["grid"]["marks"]["I13"] == "bad" and i13["grid"]["highlight"] == ["1.12"]
+    r = client.post(f"/api/workbooks/{wid}/preview", json={"edits": i13["recommendation"]["edits"]}).json()
+    first = r["cells"][0]
+    assert (first["cell"], first["caption"], first["base"], first["value"]) == ("Quote!I13", "Cover plate · Price", 552.096, 563.67)
+    assert any(c["cell"] == "Quote!J13" and c["caption"] == "Cover plate · Margin" for c in r["cells"])
+    assert client.post(f"/api/workbooks/{wid}/preview", json={"edits": {}}).status_code == 400
+    assert client.post(f"/api/workbooks/{wid}/preview", json={"edits": {"Quote!I13": "=INDIRECT(\"H13\")"}}).status_code == 400
+
+
+def test_a_sheet_never_calculated_by_excel_shows_computed_values(client, wid):
+    """The sample is written by openpyxl: no formula has a saved value, so the sheet view gets SheetTwin's."""
+    quote = {c["cell_id"]: c for c in client.get(f"/api/workbooks/{wid}/sheet", params={"name": "Quote"}).json()["cells"]}
+    assert quote["Quote!I13"]["cached"] is None and quote["Quote!I13"]["computed"] == 552.096
+    assert quote["Quote!G17"]["value"] == 3250 and "computed" not in quote["Quote!G17"]  # a typed-in number
+    report = {c["cell_id"]: c for c in client.get(f"/api/workbooks/{wid}/sheet", params={"name": "Report"}).json()["cells"]}
+    assert report["Report!B6"]["computed"] == pytest.approx(0.2469217, rel=1e-6)  # =INDIRECT(...), by pycel
+    assert isinstance(report["Report!B1"]["computed"], (int, float))  # =TODAY()
+
+
+def test_a_sheet_carries_its_formatting(client, wid, tmp_path):
+    fmt = client.get(f"/api/workbooks/{wid}/sheet", params={"name": "Quote"}).json()["format"]
+    assert fmt["layout"]["col_px"] == 64 and fmt["layout"]["font"] == ["Calibri", 11.0]
+    assert fmt["merges"] == [] and fmt["styles"] == {} and fmt["cells"] == []  # the sample has no formatting
+    # a result parsed before SheetIR kept formatting: no Excel look, the rest of the sheet as before
+    con = sqlite3.connect(tmp_path / wid / "ir.db")
+    con.execute("DROP TABLE cell_styles")
+    con.commit()
+    con.close()
+    sheet = client.get(f"/api/workbooks/{wid}/sheet", params={"name": "Quote"}).json()
+    assert sheet["format"] is None and sheet["cells"]
+
+
+def test_preview_of_an_indirect_fix_shows_the_value_now(client, wid):
+    """Report!B6 =INDIRECT("Quote!"&B5) in a file Excel never calculated: pycel gives the value it has now."""
+    b6 = _issue(client, wid, "Report!B6", "dynamic_ref")
+    first = client.post(f"/api/workbooks/{wid}/preview", json={"edits": b6["recommendation"]["edits"]}).json()["cells"][0]
+    assert first["cell"] == "Report!B6" and first["base_from"] == "reference"
+    assert first["base"] == pytest.approx(first["value"]) and abs(first["delta"]) < 1e-12  # INDIRECT read Quote!J5
+
+
 def test_edits_write_what_the_user_typed(client, wid):
     g17 = _issue(client, wid, "Quote!G17", "hardcoded_in_formula_column")
     assert g17["recommendation"]["edits"] == {"Quote!G17": "=E17*LaborRate"}
@@ -174,6 +225,25 @@ def test_versions_by_file_name_and_diff(client, tmp_path):
     assert client.get(f"/api/workbooks/{v2}/diff", params={"against": v2}).json()["identical"]
 
 
+def test_re_parsing_a_result_from_before_source_records_keeps_its_version(client, tmp_path):
+    """A result stored before source.json existed takes its upload time from ir.db's built_at, which a parse replaces:
+    re-parsing the first version must not make it the latest."""
+    v1 = client.post("/api/workbooks", files={"file": ("orders.xlsx", _workbook(tmp_path / "1.xlsx", 10))}).json()["id"]
+    v2 = client.post("/api/workbooks", files={"file": ("orders.xlsx", _workbook(tmp_path / "2.xlsx", 12))}).json()["id"]
+    for wid, stamp in ((v1, "2026-01-01T09:00:00"), (v2, "2026-02-01T09:00:00")):
+        (tmp_path / wid / "source.json").unlink()
+        con = sqlite3.connect(tmp_path / wid / "ir.db")
+        con.execute("UPDATE meta SET value = ? WHERE key = 'built_at'", (stamp,))
+        con.commit()
+        con.close()
+    assert client.post(f"/api/workbooks/{v1}/rebuild").json()["failed"] is False
+    cat = {w["id"]: w for w in client.get("/api/workbooks").json()}
+    assert (cat[v1]["version"], cat[v2]["version"], cat[v2]["previous"]) == (1, 2, v1)
+    assert cat[v1]["first_uploaded"] == cat[v1]["last_uploaded"] == "2026-01-01T09:00:00"
+    assert cat[v1]["built_at"] != "2026-01-01T09:00:00"  # the result itself is new
+    assert (tmp_path / v1 / "source.json").exists() and not (tmp_path / v2 / "source.json").exists()
+
+
 def test_downloads_name_the_result(client, wid):
     r = client.get(f"/api/workbooks/{wid}/exports/ir.db")
     assert f"quotation_sample.{wid}.sheetir.db" in r.headers["content-disposition"]
@@ -212,9 +282,12 @@ def test_chat_cell_reply_explains_in_plain_language(con):
     assert "**How it is calculated:** `=TODAY()`." in today and "from:" not in today.split("---")[0]
 
 
-def test_chat_issues_lists_planted_problems(con):
+def test_chat_issues_explains_the_likely_mistakes_first(con):
     reply = answer(con, "有哪些問題")["reply"]
-    assert "Quote!I13" in reply and "inconsistent_formula" in reply
+    assert reply.startswith("發現 **2 個可能的錯誤**（共 7 項）")
+    assert "Quote!I13" in reply and "同一欄的公式不一致" in reply and "=H13*1.15+Inputs!$B$6" in reply
+    assert "沒有被使用的值 2 項" in reply  # what else is worth a look, by kind
+    assert "inconsistent_formula" not in reply and "RC[" not in reply
 
 
 def test_overview_collapses_blocks(con):
@@ -256,7 +329,7 @@ def test_chart_data_has_stats_and_table_rows(con):
 
 
 def test_chat_replies_in_english(con):
-    assert "Found **9** issues" in answer(con, "What issues are there?", "en")["reply"]
+    assert "Found **2 likely mistakes** (out of 7 items)" in answer(con, "What issues are there?", "en")["reply"]
     reply = answer(con, "Quote!I13", "en")["reply"]
     assert "**Formula**:" in reply and "Calculated from" in reply
     assert "rule-based assistant" in answer(con, "hello", "en")["reply"]

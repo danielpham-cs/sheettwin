@@ -8,6 +8,7 @@ import { motion } from "motion/react";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import type { Project, Workbook } from "@/lib/api";
+import { ChatList, type ChatControls } from "@/components/ChatList";
 import { ProjectBadge, projectName, ProjectSwitcher, type ProjectControls } from "@/components/ProjectMenu";
 import { Logo } from "@/components/Logo";
 import { StatusBadge } from "@/components/ParseStatus";
@@ -65,6 +66,8 @@ type Props = ProjectControls & {
   onRemove: (id: string) => void;
   /** Corrections in the project waiting for approval (a badge on the twin view's button). */
   pending?: number;
+  /** The project's conversations: in the chat view, listed beside its files. */
+  chats?: ChatControls;
 };
 
 // On short screens the rail drops its text labels so every button still fits.
@@ -104,10 +107,13 @@ function RailButton({
   );
 }
 
-export function Sidebar({ knowledge, workbooks, activeId, panel, view, onView, onSelect, onNewData, onToggleExports, onRemove, pending = 0, ...pc }: Props) {
+export function Sidebar({ knowledge, workbooks, activeId, panel, view, onView, onSelect, onNewData, onToggleExports, onRemove, pending = 0, chats, ...pc }: Props) {
   const { t, lang, setLang } = useI18n();
   const [theme, toggleTheme] = useTheme();
   const [query, setQuery] = useState("");
+  // In the chat view the list shows the conversations or the files; elsewhere, the files.
+  const [tab, setTab] = useState<"chats" | "files">("chats");
+  const listing = view === "chat" && !panel && chats ? tab : "files";
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const shown = workbooks.filter((w) => [w.name, ...w.aliases].some((n) => n.toLowerCase().includes(query.toLowerCase())) || w.id.startsWith(query.toLowerCase()));
   // One row per file name (the list comes most recently uploaded first); its results are the versions.
@@ -184,6 +190,18 @@ export function Sidebar({ knowledge, workbooks, activeId, panel, view, onView, o
             <span className={`ml-auto truncate ${knowledge.set ? "text-blue-300/80" : "text-zinc-500"}`}>{knowledge.summary}</span>
           </button>
         </div>
+        {view === "chat" && !panel && chats && (
+          <div role="tablist" aria-label={t.chats.listLabel} className="mx-4 mt-3 flex rounded-md border border-white/10 bg-white/[0.03] p-0.5 text-xs">
+            {(["chats", "files"] as const).map((k) => (
+              <button key={k} role="tab" aria-selected={tab === k} onClick={() => { setTab(k); setQuery(""); }}
+                className={`flex flex-1 items-center justify-center gap-1.5 rounded px-2 py-1.5 transition ${tab === k ? "bg-white/10 text-white" : "text-zinc-400 hover:text-zinc-200"}`}>
+                {k === "chats" ? <MessageSquareText className="size-3.5" /> : <FileSpreadsheet className="size-3.5" />}
+                {k === "chats" ? t.chats.heading : t.chats.files}
+                <span className="text-zinc-500">{k === "chats" ? chats.threads.length : groups.length}</span>
+              </button>
+            ))}
+          </div>
+        )}
         <div className="h-3" />
         <div className="px-4">
           <label className="flex items-center gap-2 rounded-md border border-white/5 bg-white/[0.03] px-3 py-2 text-sm text-zinc-400 focus-within:border-blue-400/40">
@@ -191,11 +209,13 @@ export function Sidebar({ knowledge, workbooks, activeId, panel, view, onView, o
             <input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder={t.sidebar.search}
+              placeholder={listing === "chats" ? t.chats.search : t.sidebar.search}
+              aria-label={listing === "chats" ? t.chats.search : t.sidebar.search}
               className="w-full bg-transparent text-zinc-200 outline-none placeholder:text-zinc-600"
             />
           </label>
         </div>
+        {listing === "chats" && chats ? <ChatList chats={chats} query={query} /> : <>
         <div className="mt-4 flex items-center px-5">
           <span className="flex-1 text-[11px] font-medium uppercase tracking-wider text-zinc-500">
             {t.projects.filesHeading} <span className="text-zinc-600">· {groups.length}</span>
@@ -292,6 +312,7 @@ export function Sidebar({ knowledge, workbooks, activeId, panel, view, onView, o
             );
           })}
         </ul>
+        </>}
       </aside>
     </div>
   );

@@ -100,12 +100,46 @@ def _plain(ck) -> str:
 
 
 def _pycel():
-    """pycel's ExcelCompiler, with its defined-names reader fixed for openpyxl >= 3.1."""
+    """pycel's ExcelCompiler, patched where pycel 1.0b30 falls short:
+
+        names       its defined-names reader, for openpyxl >= 3.1
+        ast.Str     Python 3.14 removed ast.Str, which pycel's formula compiler still builds (every formula with an
+                    operator failed to compile, so V2 had nothing to compare)
+        INDIRECT    a formula that gives a reference (INDIRECT, OFFSET) took the value the referenced cell held, None
+                    for a formula pycel had not computed yet: that cell is computed first
+    """
     try:
-        from pycel import ExcelCompiler
+        from pycel import ExcelCompiler, excelformula
+        from pycel.excelcompiler import _CellRange
+        from pycel.excelutil import is_address
         from pycel.excelwrapper import ExcelOpxWrapper
     except ImportError as exc:
         raise RuntimeError("pycel is not installed (uv sync, or pip install pycel)") from exc
+
+    if not hasattr(excelformula.ast, "Str"):  # pycel's own view of the ast module; the real one is left alone
+        import ast
+        import types
+
+        compat = types.ModuleType("ast")
+        compat.__dict__.update(ast.__dict__)
+        compat.Str = lambda s="", **kw: ast.Constant(value=s, **kw)
+        excelformula.ast = compat
+
+    if not getattr(ExcelCompiler, "_sheetir_patched", False):
+        plain_eval = ExcelCompiler.eval
+
+        def evaluator(self):
+            run = plain_eval.fget(self)
+
+            def eval_(cell, *args, **kwargs):
+                value = run(cell, *args, **kwargs)
+                if is_address(value) and not isinstance(cell, _CellRange):
+                    self._evaluate((value.start if value.is_range else value).address)
+                return value
+            return eval_
+
+        ExcelCompiler.eval = property(evaluator)
+        ExcelCompiler._sheetir_patched = True
 
     if not getattr(ExcelOpxWrapper, "_sheetir_patched", False):
         def defined_names(self):
@@ -178,6 +212,34 @@ def _from_pycel(v):
     if isinstance(v, int) and not isinstance(v, bool):
         return float(v)
     return v
+
+
+def reference_values(xlsx: str | Path | None, cells, time_limit: float = 10.0) -> dict:
+    """Values pycel computes from the file for `cells` ((sheet, row, col) each): for formula cells the twin cannot
+    compute (INDIRECT, OFFSET, ...) in a file Excel never calculated, so a screen has their value to show. A cell pycel
+    cannot compute either, or one not reached within `time_limit` seconds, is left out; {} when the file is not one
+    pycel can read."""
+    if not cells or xlsx is None or Path(xlsx).suffix.lower() not in (".xlsx", ".xlsm") or not Path(xlsx).exists():
+        return {}
+    import logging
+
+    logging.getLogger("pycel").setLevel(logging.CRITICAL)  # it logs every formula it cannot evaluate
+    try:
+        engine = _pycel()(filename=str(xlsx))
+    except Exception:  # noqa: BLE001 - a value to show is a convenience, never a reason to fail
+        return {}
+    out = {}
+    t0 = time.perf_counter()
+    for ck in cells:
+        if time.perf_counter() - t0 > time_limit:
+            break
+        try:
+            v = _from_pycel(engine.evaluate(addr(*ck)))
+        except Exception:  # noqa: BLE001 - a function pycel lacks, a reference it cannot follow
+            continue
+        if v is not None:
+            out[ck] = v
+    return out
 
 
 # ---------------------------------------------------------------- V2: scenarios ------------------------------------

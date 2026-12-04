@@ -36,7 +36,7 @@ from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingRes
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from .. import __version__, fixes
+from .. import __version__, explain, fixes
 from ..agent.loop import answer as agent_answer
 from ..agent.tools import jsonable
 from ..agent.whatif_tools import WhatIfTools
@@ -44,17 +44,20 @@ from ..build import build_ir
 from ..catalog.store import CatalogHandle, build_catalog
 from ..config import is_local_url
 from ..history import History
+from ..issue_view import GridBuilder, twin_values
 from ..convert import SUFFIXES
 from ..llm import get_llm, llm_status as _llm_settings_status
 from ..loader import WorkbookError
 from ..report import audit_report, to_html, to_markdown
 from ..sample import make_quotation
 from ..store import IR_SCHEMA, TRACE_SQL
-from ..twin import check as check_twin, export_module, stored as stored_twin
+from ..twin import check as check_twin, export_module, reference_values, stored as stored_twin
 from ..understand import ask
 from ..verify import NOT_UNDERSTOOD
+from ..whatif import Engine, WhatIfError
 from ..catalog.project import ProjectCatalog
 from . import graph, knowledge, projects, provenance, users
+from .chats import ChatError, Chats
 from .basepath import BasePathMiddleware
 from .charts import charts
 from .history_api import record_edit, router as history_router, who as history_who
@@ -157,6 +160,7 @@ def _ingest(data: bytes, filename: str, file_modified: str | None = None) -> dic
 def _parse(folder: Path, src: Path) -> dict | None:
     """Build (and verify) the IR for a stored workbook, then its catalog. On failure of the IR, record why in
     error.json and return it; a catalog that fails to build only costs the agent (see _build_catalog)."""
+    provenance.pin(folder)  # a result from before source.json keeps its upload time, and so its place in its versions
     try:
         build_ir(src, folder / "ir.db", user_tables=provenance.user_tables(folder), ignored=provenance.ignored(folder))
     except WorkbookError as exc:
@@ -408,20 +412,48 @@ def rebuild_catalog(wid: str):
 
 @app.get("/api/workbooks/{wid}/sheet")
 def sheet(wid: str, name: str):
+    """A sheet's cells, tables and parameters. A formula Excel saved no value for (the file was written by another
+    program) has `computed`: the value SheetTwin computes for it (sheetir.issue_view.twin_values)."""
     con = _connect(wid)
-    cells = _rows(con, "SELECT cell_id, row, col, a1, vtype, role, value, cached, formula, group_id, semantic, "
-                       "number_format, table_id FROM cells WHERE sheet = ?", name)
-    for c in cells:
-        c["value"], c["cached"] = _loads(c["value"]), _loads(c["cached"])
-    issues = _rows(con, "SELECT i.cell_id, i.kind, i.severity FROM issues i JOIN cells c USING(cell_id) "
-                        "WHERE c.sheet = ?", name)
-    tables = _rows(con, "SELECT * FROM tables WHERE sheet = ? ORDER BY table_id", name)
-    for t in tables:
-        t["fields"] = _rows(con, "SELECT col, header, name, unit, kind FROM fields WHERE table_id = ? ORDER BY col",
-                            t["table_id"])
-    params = _rows(con, "SELECT p.cell_id, p.name, p.label, p.unit FROM params p JOIN cells c USING(cell_id) "
-                        "WHERE c.sheet = ?", name)
-    return {"cells": cells, "issues": issues, "tables": tables, "params": params}
+    try:
+        cells = _rows(con, "SELECT cell_id, row, col, a1, vtype, role, value, cached, formula, group_id, semantic, "
+                           "number_format, table_id FROM cells WHERE sheet = ?", name)
+        for c in cells:
+            c["value"], c["cached"] = _loads(c["value"]), _loads(c["cached"])
+        issues = _rows(con, "SELECT i.cell_id, i.kind, i.severity FROM issues i JOIN cells c USING(cell_id) "
+                            "WHERE c.sheet = ?", name)
+        tables = _rows(con, "SELECT * FROM tables WHERE sheet = ? ORDER BY table_id", name)
+        for t in tables:
+            t["fields"] = _rows(con, "SELECT col, header, name, unit, kind FROM fields WHERE table_id = ? "
+                                     "ORDER BY col", t["table_id"])
+        params = _rows(con, "SELECT p.cell_id, p.name, p.label, p.unit FROM params p JOIN cells c USING(cell_id) "
+                            "WHERE c.sheet = ?", name)
+        fmt = _sheet_format(con, name)
+    finally:
+        # closed now: left to the garbage collector (a connection and its statement cache reference each other, see
+        # delete), ir.db stays open through the slow values below, and on Windows the next parse cannot replace it
+        con.close()
+    missing = [c for c in cells if c["vtype"] == "formula" and c["cached"] is None]
+    if missing:
+        computed = twin_values(_db_path(wid), provenance.source_file(_folder(wid)))
+        for c in missing:
+            if computed.get(c["cell_id"]) is not None:
+                c["computed"] = computed[c["cell_id"]]
+    return {"cells": cells, "issues": issues, "tables": tables, "params": params, "format": fmt}
+
+
+def _sheet_format(con: sqlite3.Connection, sheet: str) -> dict | None:
+    """How Excel draws the sheet (sheetir.formatting): its layout, the styles its cells use, each styled cell as
+    [row, col, style id], and its merged ranges. None for a result parsed before SheetIR kept formatting."""
+    if not con.execute("SELECT 1 FROM sqlite_master WHERE name = 'cell_styles'").fetchone():
+        return None
+    layout = con.execute("SELECT spec FROM sheet_layout WHERE sheet = ?", (sheet,)).fetchone()
+    cells = con.execute("SELECT row, col, style_id FROM cell_styles WHERE sheet = ?", (sheet,)).fetchall()
+    used = {s for _, _, s in cells}
+    styles = {sid: json.loads(spec) for sid, spec in con.execute("SELECT style_id, spec FROM styles") if sid in used}
+    merges = [ref for (ref,) in con.execute("SELECT ref FROM merges WHERE sheet = ?", (sheet,))]
+    return {"layout": json.loads(layout[0]) if layout else {}, "styles": styles, "cells": [list(c) for c in cells],
+            "merges": merges}
 
 
 @app.get("/api/workbooks/{wid}/layout")
@@ -508,8 +540,46 @@ def apply_fixes(wid: str, req: ApplyFixes):
 
 @app.get("/api/workbooks/{wid}/resolve")
 def resolve_issues(wid: str):
-    """Every issue with a recommended fix (cells to change and their new contents), and the ignored issues."""
-    return fixes.recommend(_db_path(wid), provenance.source_file(_folder(wid)))
+    """Every issue with a recommended fix (cells to change and their new contents) and a plain-language explanation
+    in each UI language (sheetir.explain), and the ignored issues."""
+    res = fixes.recommend(_db_path(wid), provenance.source_file(_folder(wid)))
+    con = _connect(wid)
+    try:
+        explain.Explainer(con).annotate(res["issues"])
+        # each issue drawn in place
+        GridBuilder(con, twin_values(_db_path(wid), provenance.source_file(_folder(wid)))).annotate(res["issues"])
+    finally:
+        con.close()
+    return res
+
+
+class Preview(BaseModel):
+    edits: dict[str, str]  # cell id -> contents as typed in Excel ("=..." formula, "" to clear)
+
+
+@app.post("/api/workbooks/{wid}/preview")
+def preview_edits(wid: str, req: Preview):
+    """What the edits would change, computed by the Python twin before anything is written: each edited cell and every
+    formula cell whose value changes, before and after, each named the way the sheet names it. A value before that
+    neither Excel saved nor the twin can compute (=INDIRECT(...) in a file Excel never calculated) is computed by
+    pycel from the stored file."""
+    if not req.edits or len(req.edits) > MAX_EDITS:
+        raise HTTPException(400, f"give 1 to {MAX_EDITS} cells to preview")
+    src = provenance.source_file(_folder(wid))
+    try:
+        res = Engine.cached(_db_path(wid)).preview(req.edits, reference=lambda cells: reference_values(src, cells))
+    except WhatIfError as e:
+        raise HTTPException(400, str(e)) from e
+    con = _connect(wid)
+    try:
+        gb = GridBuilder(con)
+        for row in res["cells"]:
+            row["caption"] = gb.caption(row["cell"])
+            nf = con.execute("SELECT number_format FROM cells WHERE cell_id = ?", (row["cell"],)).fetchone()
+            row["nf"] = nf[0] if nf else None
+    finally:
+        con.close()
+    return res
 
 
 MAX_EDITS = 2000
@@ -806,6 +876,37 @@ ROUTE_SYSTEM = """Classify a question about an Excel workbook.
 Return JSON {"route": ...}."""
 
 
+STANDALONE_SYSTEM = """You prepare a follow-up question in a conversation about Excel workbooks for a system that reads
+one question at a time. Rewrite the follow-up so it can be understood without the conversation: replace what it
+refers to ("that", "it", "the second one", "the same for 2024", "cái đó", "那個") with what it means there. Keep the
+user's language and wording otherwise, and keep cell addresses, names and numbers exactly as written. If the follow-up
+already stands on its own, return it unchanged. Do not answer it.
+Return JSON {"question": ...}."""
+STANDALONE_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["question"],
+                     "properties": {"question": {"type": "string"}}}
+FOLLOW_UP_TURNS = 3  # earlier questions and answers a follow-up is read against
+_CELLS_ONLY = re.compile(r"\s*(?:(?:'[^']+'|[A-Za-z_][\w.]*)![$A-Za-z]+\$?\d+[\s,，、;；?？.。]*)+")
+
+
+def _standalone(message: str, history: list[tuple[str, str, list[str]]], llm) -> str:
+    """The question as it reads on its own: a follow-up ("and the cheapest?", "bỏ chiết khấu đó thì tổng là bao
+    nhiêu?") gets what it refers to in the last turns written in by the language model, so routing, the agent and the
+    project's documents all see the whole question. Unchanged without earlier turns or a model, for a message that is
+    only cell ids (the cell card answers those), and when the model fails or returns something unusable."""
+    if not history or llm is None or _CELLS_ONLY.fullmatch(message):
+        return message
+    convo = "\n".join(f"User: {q}\nSheetTwin: {a}" + (f"\n(cells: {', '.join(c[:8])})" if c else "")
+                      for q, a, c in history)
+    try:
+        out = llm.json(STANDALONE_SYSTEM, f"Conversation so far:\n{convo}\n\nFollow-up: {message}",
+                       STANDALONE_SCHEMA, "standalone")["question"]
+    except Exception:  # noqa: BLE001 - the question as asked still gets an answer
+        log.exception("could not read the follow-up against the conversation")
+        return message
+    out = " ".join(str(out or "").split())
+    return out if out and len(out) <= 4 * len(message) + 400 else message
+
+
 def _route(question: str, llm, h: CatalogHandle) -> str:
     titles = "; ".join(c.title for c in h.cards[:30])
     try:
@@ -885,6 +986,7 @@ def chat_stream(wid: str, req: ChatRequest):
 
 class ProjectChatRequest(ChatRequest):
     workbook: str | None = None  # the workbook the user is looking at: cell ids and structure questions are about it
+    thread: str | None = None  # the conversation (chats.py): the question is read against it and kept in it
 
 
 def _project_members(pid: str) -> list[tuple[str, str, CatalogHandle]]:
@@ -903,15 +1005,24 @@ def _project_members(pid: str) -> list[tuple[str, str, CatalogHandle]]:
     return out
 
 
-def _project_chat(pid: str, req: ProjectChatRequest, on_step=None) -> dict:
+def _project_chat(pid: str, req: ProjectChatRequest, on_step=None,
+                  history: list[tuple[str, str, list[str]]] | None = None) -> dict:
     """Questions about the data go to one agent over the tables of every workbook in the project, so it can compare
     and join them; everything else (bare cell ids, structure, issues, or no model) is answered about the workbook the
     user is looking at, as /workbooks/{id}/chat does. The language model gets the project's instructions and documents
-    with the question; `knowledge` in the reply lists the documents it was given."""
+    with the question; `knowledge` in the reply lists the documents it was given. With `history` (the conversation's
+    last turns) a follow-up is first written out as a whole question (_standalone); `asked_as` in the reply says how
+    it was read."""
+    question = req.message
+    asked = _standalone(question, history or [], get_llm())
+    if asked != question:
+        req = req.model_copy(update={"message": asked})
     context, used = knowledge.context_for(data_dir(), pid, req.message)
     res = _project_answer(pid, req, on_step, context)
     if used and res.get("source") in ("llm", "agent"):  # the rules read none of it
         res["knowledge"] = used
+    if asked != question:
+        res["asked_as"] = asked
     return res
 
 
@@ -997,21 +1108,140 @@ def remove_project_doc(pid: str, doc_id: str):
 
 @app.post("/api/projects/{pid}/chat/stream")
 def project_chat_stream(pid: str, req: ProjectChatRequest):
-    """As /workbooks/{id}/chat/stream, over a whole project (see _project_chat)."""
+    """As /workbooks/{id}/chat/stream, over a whole project (see _project_chat). With `thread`, the question is read
+    against that conversation's last turns, and the question and its answer are kept in it: the final event then has
+    `thread` and `turn` ({"user", "assistant"}: the two messages as stored). A question whose answer failed is not
+    kept (it can be asked again)."""
+    store = _chats(pid)  # 404 for an unknown project, before the stream starts
+    history = None
+    if req.thread:
+        with _chat_errors():
+            history = store.turns(req.thread, FOLLOW_UP_TURNS)  # 404 for an unknown conversation
+
+    def run(on_step):
+        res = _project_chat(pid, req, on_step=on_step, history=history)
+        if req.thread:
+            turn = store.add_turn(req.thread, req.message, jsonable(res), req.workbook, _answer_files(res, req.workbook))
+            res = {**res, "thread": req.thread, "turn": turn}
+        return res
+
+    def then(res):  # once the answer is out: the conversation's name, when the model can give a better one
+        title = _name_thread(store, req.thread, req.message, res) if req.thread else None
+        return [("title", {"thread": req.thread, "title": title})] if title else []
+    return _sse(run, then)
+
+
+TITLE_SYSTEM = """Name a conversation about Excel workbooks for a list of conversations. Write 2 to 6 words saying
+what it is about: the figure, table, check or file it concerns, using the names and terms it uses. Write it in the
+language of the user's question, as a short phrase rather than a question, with no quotes and no full stop.
+Return JSON {"title": ...}."""
+TITLE_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["title"],
+                "properties": {"title": {"type": "string"}}}
+
+
+def _name_thread(store: Chats, tid: str, question: str, res: dict) -> str | None:
+    """The name the language model gives a conversation after an answer, while it still has the name made from its
+    first question (never once the user renamed it, nor again once the model named it); None without a model."""
+    llm = get_llm()
+    if llm is None or not store.needs_name(tid):
+        return None
+    files = ", ".join(f["name"] for f in (res.get("turn") or {}).get("assistant", {}).get("files", []))
+    question = res.get("asked_as") or question  # a follow-up, as it reads on its own
+    prompt = f"Question: {question}\nAnswer: {str(res.get('reply') or '')[:600]}" + (f"\nFiles: {files}" if files else "")
+    try:
+        title = llm.json(TITLE_SYSTEM, prompt, TITLE_SCHEMA, "title")["title"]
+    except Exception:  # noqa: BLE001 - the conversation keeps the name its first question gave it
+        log.exception("could not name the conversation")
+        return None
+    return store.name(tid, title)
+
+
+def _answer_files(res: dict, in_view: str | None) -> list[dict]:
+    """The file versions an answer rests on, as {"id", "name", "version"}: those its sources come from (an answer of
+    the project's agent can draw on several files), else the workbook it is about, else the one in view."""
+    ids = list(dict.fromkeys(p["workbook_id"] for p in res.get("provenance") or [] if p.get("workbook_id")))
+    if not ids:
+        ids = [w for w in [res.get("workbook") or in_view] if w]
+    if not ids:
+        return []
+    known = {e["id"]: e for e in provenance.catalog(data_dir())}
+    return [{"id": i, "name": known[i]["name"], "version": known[i]["version"]} for i in ids if i in known]
+
+
+# ---- conversations (chats.py) -------------------------------------------------------------------------------------
+
+class _chat_errors(_project_errors):
+    def __exit__(self, kind, exc, tb):
+        if isinstance(exc, ChatError):
+            raise HTTPException(exc.status, str(exc)) from exc
+        return super().__exit__(kind, exc, tb)
+
+
+def _chats(pid: str) -> Chats:
+    data = data_dir()
     with _project_errors():
-        projects.workbooks_of(data_dir(), pid, set())  # 404 before the stream starts
-    return _sse(lambda on_step: _project_chat(pid, req, on_step=on_step))
+        projects.workbooks_of(data, pid, set())  # 404 for an unknown project
+        return Chats(projects.folder(data, pid))
 
 
-def _sse(run) -> StreamingResponse:
-    """Run `run(on_step)` in a thread and stream its steps, then its result, as server-sent events."""
+class NewChat(BaseModel):
+    title: str | None = None
+    messages: list[dict] | None = None  # a conversation kept in the browser before conversations moved here
+
+
+class ChatTitle(BaseModel):
+    title: str
+
+
+@app.get("/api/projects/{pid}/chats")
+def list_chats(pid: str):
+    """The project's conversations, the one written to last first: id, title, created, updated, count (messages)."""
+    return {"threads": _chats(pid).threads()}
+
+
+@app.post("/api/projects/{pid}/chats")
+def create_chat(pid: str, req: NewChat | None = None):
+    """Start a conversation, or bring one over from the browser (`messages`, as the chat kept them)."""
+    req = req or NewChat()
+    return _chats(pid).create(req.title, req.messages)
+
+
+@app.get("/api/projects/{pid}/chats/{tid}")
+def get_chat(pid: str, tid: str):
+    with _chat_errors():
+        return _chats(pid).get(tid)
+
+
+@app.patch("/api/projects/{pid}/chats/{tid}")
+def rename_chat(pid: str, tid: str, req: ChatTitle):
+    with _chat_errors():
+        return _chats(pid).rename(tid, req.title)
+
+
+@app.delete("/api/projects/{pid}/chats/{tid}")
+def delete_chat(pid: str, tid: str):
+    with _chat_errors():
+        _chats(pid).delete(tid)
+    return {"deleted": tid}
+
+
+def _sse(run, then=None) -> StreamingResponse:
+    """Run `run(on_step)` in a thread and stream its steps, then its result, as server-sent events. `then(result)`,
+    run once the result is out, returns more events [(kind, data)]: work the answer need not wait for."""
     events: queue.Queue = queue.Queue()
 
     def work():
         try:
-            events.put(("final", run(lambda s: events.put(("step", s.model_dump())))))
+            res = run(lambda s: events.put(("step", s.model_dump())))
+            events.put(("final", res))
         except Exception as e:  # noqa: BLE001
             events.put(("error", {"error": f"{type(e).__name__}: {e}"[:300]}))
+            res = None
+        try:
+            for event in (then(res) if then is not None and res is not None else []):
+                events.put(event)
+        except Exception:  # noqa: BLE001 - the answer is out already
+            log.exception("work after the answer failed")
         finally:
             events.put(None)
 

@@ -7,7 +7,7 @@ import pytest
 
 from sheetir.build import build_ir
 from sheetir.sample import make_quotation
-from sheetir.understand import ISSUES_SQL, NO_QUERY, question_language, ungrounded_numbers
+from sheetir.understand import NO_QUERY, question_language, ungrounded_numbers
 from sheetir.understand import ask as _ask
 
 
@@ -58,12 +58,16 @@ def test_data_question_is_never_answered_from_the_sketch(db):
     assert r["reply"] == NO_QUERY["en"] and r["sql"] is None
 
 
-def test_issues_come_from_the_database_with_counts(db):
-    llm = FakeLLM(plan("issues", sql="SELECT 1"), {"answer": "There are 5 medium issues."})
-    r = ask(db, "How many medium severity issues are there?", llm)
-    assert r["route"] == "issues" and r["sql"] == ISSUES_SQL and r["grounded"]
+def test_issues_are_answered_from_the_plain_language_summary(db):
+    llm = FakeLLM(plan("issues", sql="SELECT 1"), {"answer": "There are 2 likely mistakes, in Quote!I13 and Quote!G17."})
+    r = ask(db, "What issues are there?", llm)
+    assert r["route"] == "issues" and r["sql"] is None and r["grounded"]
+    assert r["cells"] == ["Quote!I13", "Quote!G17"]
     data = llm.calls[1]["user"]
-    assert "Quote!I13" in data and '"by_severity"' in data and '"medium": 5' in data
+    # the likely mistakes first, explained with A1 formulas; never the detector's R1C1 rows or kind codes
+    assert '"likely_mistakes_total": 2' in data and "=H13*1.15+Inputs!$B$6" in data and "Cover plate" in data
+    assert "RC[-1]" not in data and "inconsistent_formula" not in data
+    assert "R1C1" in llm.calls[1]["system"] and "Issues page" in llm.calls[1]["system"]
 
 
 def test_numbers_not_in_the_result_are_rewritten_then_replaced_by_the_table(db):

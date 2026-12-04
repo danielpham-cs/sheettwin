@@ -6,7 +6,7 @@ import datetime as dt
 import hashlib
 import re
 import tempfile
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -29,11 +29,17 @@ from .verify import NOT_UNDERSTOOD
 
 TRIVIAL_LITERALS = {0.0, 1.0, -1.0, 2.0, 12.0, 100.0, 1000.0}
 
+
+def number_text(v: float) -> str:
+    """A number as written in a formula: 1700000, not 1.7e+06; 1.15, not 1.1499999999999999."""
+    return str(int(v)) if float(v).is_integer() and abs(v) < 1e15 else f"{v:.15g}"
+
 SEVERITY = {
     "inconsistent_formula": "high", "hardcoded_in_formula_column": "high", "missing_formula": "medium",
+    "row_mismatch": "high",
     "broken_ref": "high", "external_link": "high", "unknown_sheet": "high", "parse_error": "high",
-    "dynamic_ref": "medium", "volatile": "medium", "unresolved_ref": "medium", "unresolved_name": "medium",
-    "array_formula": "medium", "data_table": "high", "cycle": "high",
+    "dynamic_ref": "medium", "volatile": "low", "unresolved_ref": "medium", "unresolved_name": "medium",
+    "array_formula": "low", "data_table": "high", "cycle": "high",
     "hardcoded_constant": "medium", "approximate_lookup": "medium", "orphan": "low",
 }
 
@@ -316,24 +322,43 @@ def _build(src: Path, book: Path, notes: list[str], db_path: str | Path, table_s
     # ---- issues --------------------------------------------------------------
     issues: list[tuple] = []
 
-    def issue(kind, detail, cell=None, group=None):
-        issues.append((None, addr(*cell) if cell else None, group, kind, SEVERITY.get(kind, "low"), detail))
+    def issue(kind, detail, cell=None, group=None, severity=None):
+        issues.append((None, addr(*cell) if cell else None, group, kind, severity or SEVERITY.get(kind, "low"), detail))
 
     for ck, pf in parsed.items():
         for kind, detail in pf.issues:
             issue(kind, detail, ck)
         for flag in cells[ck].flags:
             issue(flag, cells[ck].formula, ck)
+    off_row = _row_mismatches(parsed, cells)
+    for ck, (src, own) in sorted(off_row.items()):
+        issue("row_mismatch", f"reads {addr(*src)} from row {src[1]}; the other formulas of column "
+              f"{num_to_col(ck[2])} read column {num_to_col(src[2])} on their own row ({addr(*own)} here)", ck)
+    # A formula that breaks its column is one problem, however many rules see it: the more specific one reports it.
+    wrong_formula = set(off_row)
     for t in tables:
         if t.kind == "data":
-            for ck, kind, detail in field_anomalies(t, cells, keys):
-                issue(kind, detail, ck)
+            for ck, kind, detail, strong in field_anomalies(t, cells, keys):
+                if kind == "inconsistent_formula" and ck in off_row:
+                    continue
+                # in a column that mixes formulas, a different one may be intended: worth a look, not an alarm
+                issue(kind, detail, ck, severity=None if strong else "medium")
+                if kind == "inconsistent_formula":
+                    wrong_formula.add(ck)
+    # One issue per constant and formula pattern, however many groups the pattern is split into (a cell that breaks
+    # a column splits it), and none for the one formula already reported as wrong: its constant is what differs.
+    constants: dict[tuple[str, float], list] = defaultdict(list)
     for g in groups:
         pf = parsed[g.anchor]
-        consts = sorted({v for v, fn in pf.literals if v not in TRIVIAL_LITERALS and fn not in STRUCTURAL_ARGS})
-        for v in consts:
-            issue("hardcoded_constant", f"literal {v:g} in {g.key} (applies to {len(g.cells)} cells)",
-                  g.anchor, g.group_id)
+        for v in sorted({v for v, fn in pf.literals if v not in TRIVIAL_LITERALS and fn not in STRUCTURAL_ARGS}):
+            constants[(g.key, v)].append(g)
+    for (key, v), gs in sorted(constants.items(), key=lambda kv: (min(g.anchor for g in kv[1]), kv[0][1])):
+        first = min(gs, key=lambda g: g.anchor)
+        n = sum(len(g.cells) for g in gs)
+        if n == 1 and first.anchor in wrong_formula:
+            continue
+        issue("hardcoded_constant", f"literal {number_text(v)} in {key} (applies to {n} cells)", first.anchor,
+              first.group_id)
     flagged_groups: set[int] = set()
     for rel in relations:
         if rel.kind != "lookup" or rel.match != "approximate" or rel.key is None:
@@ -346,9 +371,8 @@ def _build(src: Path, book: Path, notes: list[str], db_path: str | Path, table_s
             flagged_groups.add(g)
             issue("approximate_lookup", f"{rel.function} uses approximate match on text keys in {_range_id(rel.key)}; "
                   "unsorted keys give wrong answers, add an exact-match argument", rel.cell, g)
-    for ck, role in roles.items():
-        if role == "orphan":
-            issue("orphan", f"constant {cells[ck].value!r} is not used by any formula", ck)
+    for ck in _unused_inputs(cells, roles, referenced, table_of):
+        issue("orphan", f"constant {cells[ck].value!r} is not used by any formula", ck)
 
     waived = {(i["cell"], i["kind"], i["detail"]): i for i in ignored if i["kind"] not in NOT_UNDERSTOOD}
     ignored_rows = []
@@ -428,6 +452,9 @@ def _build(src: Path, book: Path, notes: list[str], db_path: str | Path, table_s
         "issues": issues,
         "ignored_issues": ignored_rows,
         "checks": [(n, int(p), s, d) for n, p, s, d in checks],
+        "styles": [(i + 1, dumps(spec)) for i, spec in enumerate(raw.formats.styles)],
+        "cell_styles": raw.formats.cells,
+        "sheet_layout": [(sheet, dumps(layout)) for sheet, layout in raw.formats.layouts.items()],
     }
     store.write(db_path, rows)
 
@@ -450,8 +477,63 @@ def _build(src: Path, book: Path, notes: list[str], db_path: str | Path, table_s
     return BuildResult(Path(db_path), counts, checks, dict(by_kind), report)
 
 
+def _row_mismatches(parsed: dict[CellKey, ParsedFormula], cells) -> dict[CellKey, tuple[CellKey, CellKey]]:
+    """Formulas that read a cell of another row from a column the other formulas of their own column read on their own
+    row: F10 = D5*1500 where F4 = $D$4*1700000, F5 = $D$5*1500 and F15 = D15*1500 read rows 4, 5 and 15. Usually a
+    copied formula whose reference was not moved to its row. Only a reference with no `$` on its row counts as
+    misplaced (an anchored row is deliberate), and so does not a formula that reads that column on its own row too
+    (D10 - D9 compares two rows on purpose). The column must read its own row in at least two other cells and three
+    times as often as not, and on the formula's own row that column must hold a value.
+    Returns {formula cell: (the cell it reads, the cell of that column on its own row)}."""
+    reads: dict[tuple[str, int, int], list[tuple[CellKey, CellKey | None]]] = defaultdict(list)
+    for ck, pf in parsed.items():
+        sheet, row, col = ck
+        rows_read: dict[int, set[tuple[int, bool]]] = defaultdict(set)  # column read -> (row, anchored)
+        for ref, via in pf.refs:
+            if via == "direct" and ref.is_cell and ref.sheet == sheet and ref.c1 != col:
+                rows_read[ref.c1].add((ref.r1, ref.ar1))
+        for read_col, rs in rows_read.items():
+            if any(r == row for r, _ in rs):
+                reads[(sheet, col, read_col)].append((ck, None))
+            else:
+                reads[(sheet, col, read_col)] += [(ck, (sheet, r, read_col)) for r, anchored in rs if not anchored]
+    out: dict[CellKey, tuple[CellKey, CellKey]] = {}
+    for (sheet, _, read_col), hits in reads.items():
+        own = sum(src is None for _, src in hits)
+        off = [(ck, src) for ck, src in hits if src is not None]
+        if not off or own < 2 or own < 3 * len(off):
+            continue
+        for ck, src in off:
+            mine = (sheet, ck[1], read_col)
+            if ck not in out and mine in cells and cells[mine].vtype != "text":
+                out[ck] = (src, mine)
+    return out
+
+
+def _unused_inputs(cells, roles: dict[CellKey, str], referenced: set[CellKey],
+                   table_of: dict[CellKey, Table]) -> list[CellKey]:
+    """Values no formula uses that sit among values formulas do use, so likely a leftover or a forgotten reference: at
+    least half of the other values of their column (in their table, or on their sheet outside tables) are read by a
+    formula. A column of plain data that nothing computes from (a table of records, a sheet of measurements) is data,
+    not a leftover, and is not reported."""
+    def column_of(ck: CellKey) -> tuple:
+        t = table_of.get(ck)
+        return ck[0], ck[2], t.table_id if t else None
+
+    values, used = Counter(), Counter()
+    for ck, c in cells.items():
+        if c.vtype not in ("formula", "text"):
+            values[column_of(ck)] += 1
+            used[column_of(ck)] += ck in referenced
+    return sorted(ck for ck, role in roles.items() if role == "orphan"
+                  and used[column_of(ck)] and 2 * used[column_of(ck)] >= values[column_of(ck)] - 1)
+
+
 def _find_cycle_cells(parsed, precedents) -> list[CellKey]:
-    """Kahn's algorithm over formula cells; whatever cannot be ordered is in (or behind) a cycle."""
+    """Formula cells that are part of a circular reference: Kahn's algorithm leaves the cells in a cycle and those
+    that merely depend on one; of these, a cell is in a cycle when it reads itself or shares a strongly connected
+    component with another (Tarjan's algorithm, iterative). The cells behind a cycle are not flagged: their formulas
+    are fine, and listing them hid the few cells to fix."""
     deps = {ck: {p for p in precedents.get(ck, ()) if p in parsed} for ck in parsed}
     dependents: dict[CellKey, list[CellKey]] = defaultdict(list)
     for ck, ps in deps.items():
@@ -465,4 +547,42 @@ def _find_cycle_cells(parsed, precedents) -> list[CellKey]:
             indeg[d] -= 1
             if indeg[d] == 0:
                 ready.append(d)
-    return sorted(ck for ck, n in indeg.items() if n > 0)
+    left = {ck for ck, n in indeg.items() if n > 0}
+    index: dict[CellKey, int] = {}
+    low: dict[CellKey, int] = {}
+    on_stack: set[CellKey] = set()
+    stack: list[CellKey] = []
+    out: set[CellKey] = set()
+    for root in sorted(left):
+        if root in index:
+            continue
+        work = [(root, iter(sorted(deps[root] & left)))]
+        index[root] = low[root] = len(index)
+        stack.append(root)
+        on_stack.add(root)
+        while work:
+            node, it = work[-1]
+            nxt = next(it, None)
+            if nxt is not None:
+                if nxt not in index:
+                    index[nxt] = low[nxt] = len(index)
+                    stack.append(nxt)
+                    on_stack.add(nxt)
+                    work.append((nxt, iter(sorted(deps[nxt] & left))))
+                elif nxt in on_stack:
+                    low[node] = min(low[node], index[nxt])
+                continue
+            work.pop()
+            if work:
+                low[work[-1][0]] = min(low[work[-1][0]], low[node])
+            if low[node] == index[node]:
+                component = []
+                while True:
+                    w = stack.pop()
+                    on_stack.discard(w)
+                    component.append(w)
+                    if w == node:
+                        break
+                if len(component) > 1 or node in deps[node]:
+                    out.update(component)
+    return sorted(out)
