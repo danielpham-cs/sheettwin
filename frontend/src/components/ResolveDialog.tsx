@@ -57,7 +57,7 @@ function Body({ workbookId, target, onClose, onEdited, onIgnored }: Props & { wo
 
   useEffect(() => {
     let live = true;
-    api.resolve(workbookId).then((d) => {
+    api.resolve(workbookId, target.cell).then((d) => {
       if (!live) return;
       const hit = d.issues.find((i) => i.cell === target.cell && i.kind === target.kind && (target.detail == null || i.detail === target.detail)) ?? null;
       setIssue(hit);

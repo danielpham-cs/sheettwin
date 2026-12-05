@@ -1,0 +1,485 @@
+{
+  "initial": {
+    "rss_limit_mib": 6500,
+    "http_timeout_seconds": 180,
+    "cases": [
+      {
+        "file": "stress_10000x13.csv",
+        "rows": 10000,
+        "columns": 13,
+        "file_bytes": 806709,
+        "stages": {
+          "upload": {
+            "seconds": 17.219,
+            "bytes": 516
+          },
+          "summary": {
+            "seconds": 0.172,
+            "bytes": 2455
+          },
+          "issues": {
+            "seconds": 3.344,
+            "bytes": 33413527,
+            "count": 120000
+          },
+          "charts": {
+            "seconds": 0.111,
+            "bytes": 136157,
+            "sample_rows": [
+              500
+            ]
+          },
+          "graph": {
+            "seconds": 0.003,
+            "bytes": 91,
+            "nodes": 0,
+            "total_nodes": 0,
+            "edges": 0,
+            "total_edges": 0
+          },
+          "sql": {
+            "seconds": 0.003,
+            "bytes": 60
+          },
+          "layout": {
+            "seconds": 0.312,
+            "bytes": 770385
+          },
+          "sheet": {
+            "seconds": 2.99,
+            "bytes": 41201067
+          }
+        },
+        "upload_peak_rss_mib": 535,
+        "parse_status": "verified",
+        "catalog": {
+          "tables": 1,
+          "rule_tables": 1,
+          "llm_tables": 0,
+          "low_confidence": 0,
+          "families": 0,
+          "family_tabs": 0,
+          "relations": 0,
+          "cards": 1,
+          "rows": 10000,
+          "embedding": false,
+          "formulas_without_result": 0,
+          "formulas_computed": 0,
+          "seconds": 8.04
+        },
+        "cells": 130013,
+        "stored_bytes": 33914828,
+        "status": "pass",
+        "peak_rss_mib": 535
+      },
+      {
+        "file": "formula_chain.xlsx",
+        "rows": 2000,
+        "columns": 2,
+        "file_bytes": 41648,
+        "stages": {
+          "upload": {
+            "seconds": 1.288,
+            "bytes": 525
+          },
+          "summary": {
+            "seconds": 0.006,
+            "bytes": 2494
+          },
+          "issues": {
+            "seconds": 3.548,
+            "bytes": 1456956,
+            "count": 3995
+          },
+          "charts": {
+            "seconds": 0.009,
+            "bytes": 31591,
+            "sample_rows": [
+              500
+            ]
+          },
+          "graph": {
+            "seconds": 0.029,
+            "bytes": 41539,
+            "nodes": 120,
+            "total_nodes": 2001,
+            "edges": 117,
+            "total_edges": 3999
+          },
+          "trace": {
+            "seconds": 0.008,
+            "bytes": 2879
+          },
+          "sql": {
+            "seconds": 0.002,
+            "bytes": 58
+          },
+          "layout": {
+            "seconds": 0.016,
+            "bytes": 101998
+          },
+          "sheet": {
+            "seconds": 0.11,
+            "bytes": 1218808
+          }
+        },
+        "upload_peak_rss_mib": 145,
+        "parse_status": "verified",
+        "catalog": {
+          "tables": 1,
+          "rule_tables": 1,
+          "llm_tables": 0,
+          "low_confidence": 0,
+          "families": 0,
+          "family_tabs": 0,
+          "relations": 0,
+          "cards": 1,
+          "rows": 2000,
+          "embedding": false,
+          "formulas_without_result": 2000,
+          "formulas_computed": 2000,
+          "seconds": 0.91
+        },
+        "cells": 4002,
+        "stored_bytes": 2526831,
+        "status": "pass",
+        "peak_rss_mib": 145
+      },
+      {
+        "file": "stress_148654x13.csv",
+        "rows": 148654,
+        "columns": 13,
+        "file_bytes": 11991437,
+        "stages": {},
+        "status": "stopped",
+        "stopped_at": "upload",
+        "stopped_seconds": 134.653,
+        "reason": "RSS exceeded 6500 MiB",
+        "peak_rss_mib": 6504
+      },
+      {
+        "file": "stress_74001x37.csv",
+        "rows": 74001,
+        "columns": 37,
+        "file_bytes": 16428316,
+        "stages": {},
+        "status": "failed",
+        "stopped_at": "upload",
+        "stopped_seconds": 130.079,
+        "reason": "RemoteProtocolError: Server disconnected without sending a response.",
+        "log_tail": [],
+        "peak_rss_mib": 6009
+      }
+    ]
+  },
+  "updated_small_and_formula": {
+    "rss_limit_mib": 6500,
+    "http_timeout_seconds": 180,
+    "cases": [
+      {
+        "file": "stress_10000x13.csv",
+        "rows": 10000,
+        "columns": 13,
+        "file_bytes": 806709,
+        "stages": {
+          "upload": {
+            "seconds": 20.671,
+            "bytes": 516
+          },
+          "summary": {
+            "seconds": 0.152,
+            "bytes": 2454
+          },
+          "issues": {
+            "seconds": 0.064,
+            "bytes": 5785,
+            "shown": 50,
+            "count": 120000
+          },
+          "charts": {
+            "seconds": 0.14,
+            "bytes": 136157,
+            "sample_rows": [
+              500
+            ]
+          },
+          "graph": {
+            "seconds": 0.002,
+            "bytes": 91,
+            "nodes": 0,
+            "total_nodes": 0,
+            "edges": 0,
+            "total_edges": 0
+          },
+          "sql": {
+            "seconds": 0.004,
+            "bytes": 60
+          },
+          "layout": {
+            "seconds": 0.509,
+            "bytes": 770385
+          },
+          "sheet": {
+            "seconds": 4.262,
+            "bytes": 41201067
+          }
+        },
+        "upload_peak_rss_mib": 532,
+        "parse_status": "verified",
+        "catalog": {
+          "tables": 1,
+          "rule_tables": 1,
+          "llm_tables": 0,
+          "low_confidence": 0,
+          "families": 0,
+          "family_tabs": 0,
+          "relations": 0,
+          "cards": 1,
+          "rows": 10000,
+          "embedding": false,
+          "formulas_without_result": 0,
+          "formulas_computed": 0,
+          "seconds": 9.85
+        },
+        "cells": 130013,
+        "stored_bytes": 33914828,
+        "status": "pass",
+        "peak_rss_mib": 532
+      },
+      {
+        "file": "formula_chain.xlsx",
+        "rows": 2000,
+        "columns": 2,
+        "file_bytes": 41648,
+        "stages": {
+          "upload": {
+            "seconds": 1.806,
+            "bytes": 525
+          },
+          "summary": {
+            "seconds": 0.008,
+            "bytes": 2494
+          },
+          "issues": {
+            "seconds": 0.003,
+            "bytes": 6748,
+            "shown": 50,
+            "count": 3995
+          },
+          "charts": {
+            "seconds": 0.01,
+            "bytes": 31591,
+            "sample_rows": [
+              500
+            ]
+          },
+          "graph": {
+            "seconds": 0.098,
+            "bytes": 41539,
+            "nodes": 120,
+            "total_nodes": 2001,
+            "edges": 117,
+            "total_edges": 3999
+          },
+          "trace": {
+            "seconds": 0.009,
+            "bytes": 2879
+          },
+          "sql": {
+            "seconds": 0.002,
+            "bytes": 58
+          },
+          "layout": {
+            "seconds": 0.025,
+            "bytes": 101998
+          },
+          "sheet": {
+            "seconds": 0.118,
+            "bytes": 1218808
+          }
+        },
+        "upload_peak_rss_mib": 141,
+        "parse_status": "verified",
+        "catalog": {
+          "tables": 1,
+          "rule_tables": 1,
+          "llm_tables": 0,
+          "low_confidence": 0,
+          "families": 0,
+          "family_tabs": 0,
+          "relations": 0,
+          "cards": 1,
+          "rows": 2000,
+          "embedding": false,
+          "formulas_without_result": 2000,
+          "formulas_computed": 2000,
+          "seconds": 1.38
+        },
+        "cells": 4002,
+        "stored_bytes": 2526831,
+        "status": "pass",
+        "peak_rss_mib": 141
+      }
+    ]
+  },
+  "updated_boundary": {
+    "rss_limit_mib": 6500,
+    "http_timeout_seconds": 180,
+    "cases": [
+      {
+        "file": "stress_50000x13.csv",
+        "rows": 50000,
+        "columns": 13,
+        "file_bytes": 4033406,
+        "stages": {
+          "upload": {
+            "seconds": 91.696,
+            "bytes": 517
+          },
+          "summary": {
+            "seconds": 0.663,
+            "bytes": 2458
+          },
+          "issues": {
+            "seconds": 0.113,
+            "bytes": 5785,
+            "shown": 50,
+            "count": 600000
+          },
+          "charts": {
+            "seconds": 0.472,
+            "bytes": 136157,
+            "sample_rows": [
+              500
+            ]
+          },
+          "graph": {
+            "seconds": 0.002,
+            "bytes": 91,
+            "nodes": 0,
+            "total_nodes": 0,
+            "edges": 0,
+            "total_edges": 0
+          },
+          "sql": {
+            "seconds": 0.005,
+            "bytes": 60
+          },
+          "layout": {
+            "seconds": 3.237,
+            "bytes": 770385
+          },
+          "sheet": {
+            "seconds": 16.435,
+            "bytes": 208254461
+          }
+        },
+        "upload_peak_rss_mib": 2245,
+        "parse_status": "verified",
+        "catalog": {
+          "tables": 1,
+          "rule_tables": 1,
+          "llm_tables": 0,
+          "low_confidence": 0,
+          "families": 0,
+          "family_tabs": 0,
+          "relations": 0,
+          "cards": 1,
+          "rows": 50000,
+          "embedding": false,
+          "formulas_without_result": 0,
+          "formulas_computed": 0,
+          "seconds": 40.96
+        },
+        "cells": 650013,
+        "stored_bytes": 169438231,
+        "status": "pass",
+        "peak_rss_mib": 2245
+      },
+      {
+        "file": "stress_100000x13.csv",
+        "rows": 100000,
+        "columns": 13,
+        "file_bytes": 8066797,
+        "stages": {
+          "upload": {
+            "seconds": 173.513,
+            "bytes": 521
+          },
+          "summary": {
+            "seconds": 1.409,
+            "bytes": 2478
+          },
+          "issues": {
+            "seconds": 0.223,
+            "bytes": 5836,
+            "shown": 50,
+            "count": 1200000
+          },
+          "charts": {
+            "seconds": 1.05,
+            "bytes": 136166,
+            "sample_rows": [
+              500
+            ]
+          },
+          "graph": {
+            "seconds": 0.002,
+            "bytes": 91,
+            "nodes": 0,
+            "total_nodes": 0,
+            "edges": 0,
+            "total_edges": 0
+          },
+          "sql": {
+            "seconds": 0.01,
+            "bytes": 61
+          },
+          "layout": {
+            "seconds": 5.782,
+            "bytes": 770388
+          },
+          "sheet": {
+            "seconds": 30.859,
+            "bytes": 420871361
+          }
+        },
+        "upload_peak_rss_mib": 4378,
+        "parse_status": "verified",
+        "catalog": {
+          "tables": 1,
+          "rule_tables": 1,
+          "llm_tables": 0,
+          "low_confidence": 0,
+          "families": 0,
+          "family_tabs": 0,
+          "relations": 0,
+          "cards": 1,
+          "rows": 100000,
+          "embedding": false,
+          "formulas_without_result": 0,
+          "formulas_computed": 0,
+          "seconds": 83.25
+        },
+        "cells": 1300013,
+        "stored_bytes": 347379621,
+        "status": "pass",
+        "peak_rss_mib": 4378
+      },
+      {
+        "file": "stress_74001x37.csv",
+        "rows": 74001,
+        "columns": 37,
+        "file_bytes": 16428316,
+        "stages": {},
+        "status": "failed",
+        "stopped_at": "upload",
+        "stopped_seconds": 119.266,
+        "reason": "RemoteProtocolError: Server disconnected without sending a response.",
+        "server_exit_code": -9,
+        "log_tail": [],
+        "peak_rss_mib": 6250
+      }
+    ]
+  }
+}

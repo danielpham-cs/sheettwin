@@ -347,6 +347,9 @@ export function ChartsView({ workbookId, workbookName }: { workbookId: string | 
         </div>
         {table ? (
           <Card title={`${table.name}`} subtitle={t.charts.tableMeta(table.sheet, table.rows.length, table.fields.length)} className="mt-4">
+            {table.total_rows > table.rows.length && (
+              <p className="mb-3 text-xs text-amber-200">{t.charts.sampleRows(table.rows.length, table.total_rows)}</p>
+            )}
             <TableChart key={table.table_id} table={table} />
           </Card>
         ) : (
