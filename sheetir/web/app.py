@@ -29,9 +29,10 @@ import sqlite3
 import tempfile
 import threading
 from pathlib import Path
+from typing import Literal
 from urllib.parse import quote
 
-from fastapi import FastAPI, Form, HTTPException, UploadFile
+from fastapi import FastAPI, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -539,15 +540,17 @@ def apply_fixes(wid: str, req: ApplyFixes):
 
 
 @app.get("/api/workbooks/{wid}/resolve")
-def resolve_issues(wid: str):
+def resolve_issues(wid: str, cell: str | None = None):
     """Every issue with a recommended fix (cells to change and their new contents) and a plain-language explanation
     in each UI language (sheetir.explain), and the ignored issues."""
-    res = fixes.recommend(_db_path(wid), provenance.source_file(_folder(wid)))
+    db = _db_path(wid)
+    src = provenance.source_file(_folder(wid))
+    res = fixes.recommend(db, src, cell=cell)
     con = _connect(wid)
     try:
         explain.Explainer(con).annotate(res["issues"])
         # each issue drawn in place
-        GridBuilder(con, twin_values(_db_path(wid), provenance.source_file(_folder(wid)))).annotate(res["issues"])
+        GridBuilder(con, twin_values(db, src)).annotate(res["issues"])
     finally:
         con.close()
     return res
@@ -580,6 +583,31 @@ def preview_edits(wid: str, req: Preview):
     finally:
         con.close()
     return res
+
+@app.get("/api/workbooks/{wid}/issue-page")
+def issue_page(wid: str, severity: Literal["high", "medium", "low"] | None = None,
+               offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=100)):
+    """List issues without calculating fixes. Row counts cover the entire workbook."""
+    con = _connect(wid)
+    try:
+        condition = "cell_id IS NOT NULL"
+        counts = dict(con.execute(f"SELECT severity, COUNT(*) FROM issues WHERE {condition} GROUP BY severity"))
+        params = []
+        if severity is not None:
+            condition += " AND severity = ?"
+            params.append(severity)
+        issues = _rows(con, f"SELECT cell_id AS cell, kind, severity, detail FROM issues WHERE {condition} "
+                       "ORDER BY CASE severity WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END, issue_id "
+                       "LIMIT ? OFFSET ?", *params, limit, offset)
+        explain.Explainer(con).annotate(issues)
+        # Use Excel's cached values in list previews. Full twin values are loaded in the resolution dialog.
+        GridBuilder(con).annotate(issues)
+        has_ignored = con.execute("SELECT 1 FROM sqlite_master WHERE name = 'ignored_issues'").fetchone()
+        ignored = _rows(con, "SELECT cell_id AS cell, kind, severity, detail, note, ignored_at AS at "
+                        "FROM ignored_issues") if has_ignored else []
+        return {"issues": issues, "ignored": ignored, "counts": counts}
+    finally:
+        con.close()
 
 
 MAX_EDITS = 2000
@@ -1260,22 +1288,56 @@ def _sse(run, then=None) -> StreamingResponse:
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
+@app.get("/api/workbooks/{wid}/graph/outputs")
+def graph_outputs(wid: str, sheet: str | None = None,
+                  offset: int = Query(0, ge=0), limit: int = Query(24, ge=1, le=100)):
+    con = _connect(wid)
+    try:
+        return graph.outputs(con, sheet, offset, limit)
+    finally:
+        con.close()
+
+
+@app.get("/api/workbooks/{wid}/graph/upstream")
+def graph_upstream(wid: str, cell: str, source_sheet: str | None = None, field_id: int | None = None,
+                   offset: int = Query(0, ge=0), limit: int = Query(24, ge=1, le=100)):
+    con = _connect(wid)
+    try:
+        result = graph.upstream(con, cell, offset, limit, source_sheet, field_id)
+        if result is None:
+            found = find_cells(con, cell)
+            if found and found[0] != cell:
+                result = graph.upstream(con, found[0], offset, limit, source_sheet, field_id)
+        if result is None:
+            raise HTTPException(404, f"Cell not found: {cell}")
+        return result
+    finally:
+        con.close()
+
+
 @app.get("/api/workbooks/{wid}/graph")
-def dependency_graph(wid: str, cell: str | None = None, up: int = 3, down: int = 2):
+def dependency_graph(wid: str, cell: str | None = None, up: int = 3, down: int = 2, sheet: str | None = None):
     """Block-level overview, or the neighbourhood of one cell when `cell` is given."""
     con = _connect(wid)
-    if not cell:
-        return graph.overview(con)
-    found = find_cells(con, cell)
-    if not found:
-        raise HTTPException(400, f"expected a sheet-qualified cell like Quote!J13, got {cell!r}")
-    return graph.focus(con, found[0], max(0, min(up, 10)), max(0, min(down, 10)))
+    try:
+        if not cell:
+            return graph.overview(con, sheet)
+        found = find_cells(con, cell)
+        if not found:
+            raise HTTPException(400, f"expected a sheet-qualified cell like Quote!J13, got {cell!r}")
+        return graph.focus(con, found[0], max(0, min(up, 10)), max(0, min(down, 10)))
+    finally:
+        con.close()
 
 
 @app.get("/api/workbooks/{wid}/charts")
 def chart_data(wid: str):
     """Structure/audit statistics and table rows for the charts view."""
-    return charts(_connect(wid))
+    con = _connect(wid)
+    try:
+        return charts(con)
+    finally:
+        con.close()
 
 
 class TwinRequest(BaseModel):

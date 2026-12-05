@@ -40,6 +40,51 @@ def test_sample_is_one_workbook_however_often_it_is_loaded(client, wid):
     assert [w["id"] for w in client.get("/api/workbooks").json()] == [wid]
 
 
+def test_graph_outputs_and_cross_sheet_sources(client, wid):
+    base = f"/api/workbooks/{wid}/graph"
+    result = client.get(f"{base}/outputs", params={"sheet": "Quote", "limit": 1}).json()
+    assert len(result["items"]) == 1
+    assert result["items"][0]["sheet"] == "Quote"
+    assert result["more"] is True
+
+    groups = client.get(f"{base}/upstream", params={"cell": "quote!i13"}).json()
+    assert groups["target"]["id"] == "Quote!I13"
+    assert {group["sheet"] for group in groups["items"]} == {"Quote", "Inputs"}
+    inputs = client.get(f"{base}/upstream", params={"cell": "Quote!I13", "source_sheet": "Inputs"}).json()
+    assert [item["id"] for item in inputs["items"]] == ["Inputs!B6"]
+    assert client.get(f"{base}/upstream", params={"cell": "Quote!Z999"}).status_code == 404
+
+
+def test_graph_large_range_is_grouped_and_paginated(client):
+    from io import BytesIO
+
+    from openpyxl import Workbook
+
+    wb = Workbook()
+    raw = wb.active
+    raw.title = "Inputs"
+    raw.append(["Item", "Amount"])
+    for n in range(60):
+        raw.append([f"Item {n}", n])
+    output = wb.create_sheet("Summary")
+    output["A1"] = "=SUM(Inputs!B2:B61,Inputs!B2:B9)"
+    buffer = BytesIO()
+    wb.save(buffer)
+    upload = client.post("/api/workbooks", files={"file": ("ranges.xlsx", buffer.getvalue())}).json()
+    url = f"/api/workbooks/{upload['id']}/graph/upstream"
+    params = {"cell": "Summary!A1"}
+    groups = client.get(url, params=params).json()
+    group, = groups["items"]
+    assert (group["field"], group["cells"], group["sheet"]) == ("Amount", 60, "Inputs")
+    params.update(source_sheet=group["sheet"], field_id=group["field_id"])
+    first = client.get(url, params=params).json()
+    last = client.get(url, params={**params, "offset": 48}).json()
+    assert first["more"] and len(first["items"]) == 24
+    assert not last["more"] and len(last["items"]) == 12
+    assert all(item["exists_in_workbook"] for item in first["items"] + last["items"])
+    assert {item["id"] for item in first["items"]}.isdisjoint(item["id"] for item in last["items"])
+
+
 def test_summary_has_per_sheet_stats(client, wid):
     s = client.get(f"/api/workbooks/{wid}/summary").json()
     assert not s["stale"] and s["table_scorer"] == "hand"
@@ -94,6 +139,23 @@ def test_fixes_apply_as_the_next_version(client, wid):
 def _issue(client, wid, cell, kind):
     return next(i for i in client.get(f"/api/workbooks/{wid}/resolve").json()["issues"]
                 if i["cell"] == cell and i["kind"] == kind)
+
+
+def test_issue_pages_and_single_cell_recommendation(client, wid):
+    base = f"/api/workbooks/{wid}"
+    first = client.get(f"{base}/issue-page", params={"limit": 1, "severity": "high"}).json()
+    second = client.get(f"{base}/issue-page", params={"limit": 1, "offset": 1, "severity": "high"}).json()
+    expected = client.get(f"{base}/summary").json()["counts"]["issues"]
+    assert first["counts"] == second["counts"] and sum(first["counts"].values()) == expected
+    assert first["issues"][0]["explain"]["zh"]["text"]
+    assert first["issues"][0]["grid"]["sheet"]
+    (issue,) = first["issues"]
+    assert issue["severity"] == second["issues"][0]["severity"] == "high"
+    assert second["issues"][0] != issue
+    all_fixes = client.get(f"{base}/resolve").json()["issues"]
+    one_cell = client.get(f"{base}/resolve", params={"cell": issue["cell"]}).json()["issues"]
+    assert one_cell == [f for f in all_fixes if f["cell"] == issue["cell"]]
+
 
 
 def test_ignored_issues_stop_being_reported_and_carry_over(client, wid):
@@ -305,6 +367,22 @@ def test_overview_collapses_blocks(con):
     assert len(g["nodes"]) < 40
 
 
+def test_overview_scope_keeps_cross_sheet_edges_and_caps_output(con, monkeypatch):
+    scoped = graph.overview(con, "Inputs")
+    sheet_of = {node["id"]: node["sheet"] for node in scoped["nodes"]}
+    assert any(sheet_of[e["source"]] != sheet_of[e["target"]] for e in scoped["edges"])
+    assert all("Inputs" in (sheet_of[e["source"]], sheet_of[e["target"]]) for e in scoped["edges"])
+
+    monkeypatch.setattr(graph, "MAX_OVERVIEW_NODES", 4)
+    monkeypatch.setattr(graph, "MAX_RENDER_EDGES", 2)
+    preview = graph.overview(con)
+    assert preview["truncated"] and preview["total_nodes"] > len(preview["nodes"]) == 4
+    assert preview["total_edges"] > len(preview["edges"]) <= 2
+    ids = {n["id"] for n in preview["nodes"]}
+    assert all(e["source"] in ids and e["target"] in ids for e in preview["edges"])
+
+
+
 def test_focus_has_precedents_and_dependents(con):
     g = graph.focus(con, "Quote!I13")
     depth = {n["id"]: n["depth"] for n in g["nodes"]}
@@ -319,7 +397,7 @@ def test_chart_data_has_stats_and_table_rows(con):
     assert sum(r["n"] for r in c["roles"]) == con.execute("SELECT COUNT(*) FROM cells").fetchone()[0]
     assert {r["severity"] for r in c["severity"]} == {"high", "medium", "low"}
     quote = next(t for t in c["tables"] if t["name"] == "quote")
-    assert len(quote["rows"]) == 20  # total row excluded
+    assert quote["total_rows"] == len(quote["rows"]) == 20  # total row excluded
     fields = {f["name"]: f for f in quote["fields"]}
     assert fields["copper"]["numeric"] and fields["copper"]["unit"] == "kg"
     assert fields["material"]["distinct"] == 3 and not fields["material"]["numeric"]

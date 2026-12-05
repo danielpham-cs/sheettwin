@@ -31,11 +31,12 @@ def charts(con: sqlite3.Connection) -> dict:
     for t in rows("SELECT * FROM tables ORDER BY table_id"):
         fields = rows(f"SELECT col, name, header, unit, kind, number_format FROM fields "
                       f"WHERE table_id = {int(t['table_id'])} ORDER BY col")
+        sample_end = min(t["row_end"], t["row_start"] + MAX_ROWS - 1)
         cells = {(r["row"], r["col"]): r for r in con.execute(
             "SELECT row, col, vtype, value, cached FROM cells WHERE table_id = ? AND row BETWEEN ? AND ?",
-            (t["table_id"], t["row_start"], t["row_end"]))}
+            (t["table_id"], t["row_start"], sample_end))}
         data = []
-        for row in range(t["row_start"], min(t["row_end"], t["row_start"] + MAX_ROWS - 1) + 1):
+        for row in range(t["row_start"], sample_end + 1):
             if row == t["total_row"]:
                 continue
             values = {}
@@ -53,6 +54,9 @@ def charts(con: sqlite3.Connection) -> dict:
             f["missing"] = sum(1 for d in data if d["values"].get(f["name"]) is None)
             f["distinct"] = len({str(v) for v in vals})
             f["percent"] = "%" in (f["number_format"] or "")
+        total_rows = max(0, t["row_end"] - t["row_start"] + 1)
+        if t["total_row"] is not None and t["row_start"] <= t["total_row"] <= t["row_end"]:
+            total_rows -= 1
         out["tables"].append({"table_id": t["table_id"], "name": t["name"], "sheet": t["sheet"],
-                              "kind": t["kind"], "fields": fields, "rows": data})
+                              "kind": t["kind"], "fields": fields, "rows": data, "total_rows": total_rows})
     return out
