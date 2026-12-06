@@ -132,7 +132,7 @@ function CellName({ cell, label, onOpen }: { cell: string; label?: string | null
   if (!nice) return addr;
   return (
     <span className="block min-w-0" title={`${nice} · ${cell}`}>
-      <span className="line-clamp-2 block max-w-[18rem] break-words text-zinc-200">{nice}</span>
+      <span className="line-clamp-2 block max-w-[22rem] break-words text-zinc-200">{nice}</span>
       {addr}
     </span>
   );
@@ -1525,7 +1525,7 @@ function HistoryTree({ pid, wid, versions, latest, by, records, allRecords, matc
   const selVersion = selNode?.version;
 
   return (
-    <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(24rem,38rem)]">
+    <div className="grid gap-5 xl:grid-cols-[minmax(0,9fr)_minmax(26rem,11fr)]">
       <section className={`${card} min-w-0 px-1.5 py-2`}>
         {marked.length > 0 && (
           <div className="mb-2 flex flex-wrap items-center gap-2 rounded-md bg-blue-500/[0.08] px-3 py-2 text-xs text-zinc-200 ring-1 ring-blue-400/20">
