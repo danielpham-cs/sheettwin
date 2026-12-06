@@ -5,12 +5,13 @@ import {
   Background, BackgroundVariant, Controls, Handle, MarkerType, Position, ReactFlow,
   type Edge, type Node, type NodeProps,
 } from "@xyflow/react";
-import { AlertTriangle, Crosshair, Loader2, MessageSquareText, Network, Search, X } from "lucide-react";
+import { AlertTriangle, Crosshair, Layers, Loader2, MessageSquareText, Network, Search, X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useMemo, useState } from "react";
 import { api, type GraphData, type GraphNode, type NodeKind } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import { useTheme } from "@/lib/theme";
+import { GraphOutputPicker, GraphUpstreamView } from "./GraphUpstreamView";
 
 const NODE_W = 210;
 const NODE_H = 62;
@@ -94,13 +95,18 @@ function chainOf(id: string, edges: GraphData["edges"]): Set<string> {
 
 type Props = {
   workbookId: string | null;
+  sheets: string[];
   focusCell: string | null;
   onFocusChange: (cell: string | null) => void;
   onAsk: (cell: string) => void;
 };
 
-export function GraphView({ workbookId, focusCell, onFocusChange, onAsk }: Props) {
-  const key = `${workbookId}|${focusCell ?? ""}`;
+export function GraphView({ workbookId, sheets, focusCell, onFocusChange, onAsk }: Props) {
+  const [groupedCell, setGroupedCell] = useState<string | null>(null);
+  const [showOutputs, setShowOutputs] = useState(false);
+  const [shownSheet, setShownSheet] = useState("");
+  const sheet = !focusCell && sheets.includes(shownSheet) ? shownSheet : "";
+  const key = JSON.stringify([workbookId, focusCell, sheet]);
   const [result, setResult] = useState<{ key: string; data?: GraphData; error?: string } | null>(null);
   const [hovered, setHovered] = useState<string | null>(null);
   const [selected, setSelected] = useState<{ key: string; id: string } | null>(null);
@@ -109,13 +115,13 @@ export function GraphView({ workbookId, focusCell, onFocusChange, onAsk }: Props
   const [theme] = useTheme();
 
   useEffect(() => {
-    if (!workbookId) return;
-    let live = true;
-    api.graph(workbookId, focusCell ?? undefined)
-      .then((data) => live && setResult({ key, data }))
-      .catch((e) => live && setResult({ key, error: e.message }));
-    return () => { live = false; };
-  }, [workbookId, focusCell, key]);
+    if (!workbookId || groupedCell) return;
+    const request = new AbortController();
+    api.graph(workbookId, focusCell ?? undefined, sheet || undefined, request.signal)
+      .then((data) => !request.signal.aborted && setResult({ key, data }))
+      .catch((e) => !request.signal.aborted && setResult({ key, error: e.message }));
+    return () => request.abort();
+  }, [workbookId, focusCell, key, sheet, groupedCell]);
 
   const current = result?.key === key ? result : null;
   const data = current?.data ?? null;
@@ -146,6 +152,19 @@ export function GraphView({ workbookId, focusCell, onFocusChange, onAsk }: Props
 
   const issueCount = data?.nodes.reduce((s, n) => s + (n.issues ? 1 : 0), 0) ?? 0;
 
+  function startGrouped(cell: string) {
+    setSelected(null);
+    setShowOutputs(false);
+    setGroupedCell(cell);
+  }
+
+  if (groupedCell && workbookId) {
+    return <GraphUpstreamView key={JSON.stringify([workbookId, groupedCell])} workbook={workbookId} initialCell={groupedCell}
+      onOverview={() => { setGroupedCell(null); onFocusChange(null); }}
+      onChooseAnother={() => { setGroupedCell(null); setShowOutputs(true); onFocusChange(null); }}
+      onTrace={(cell) => { setGroupedCell(null); onFocusChange(cell); }} />;
+  }
+
   return (
     <div className="relative flex min-h-0 min-w-0 flex-1">
       <div className="relative min-w-0 flex-1">
@@ -153,7 +172,8 @@ export function GraphView({ workbookId, focusCell, onFocusChange, onAsk }: Props
         <div className="absolute left-4 right-4 top-4 z-10 flex flex-wrap items-center gap-3">
           <div className="flex rounded-lg border border-white/10 bg-zinc-900/80 p-1">
             {[
-              { on: !focusCell, label: t.graph.overview, icon: Network, click: () => onFocusChange(null) },
+              { on: !focusCell, label: t.graph.overview, icon: Network, click: () => { setShowOutputs(false); onFocusChange(null); } },
+              { on: showOutputs, label: t.graph.resultView.title, icon: Layers, click: () => setShowOutputs(!showOutputs) },
               { on: !!focusCell, label: t.graph.trace, icon: Crosshair, click: () => onFocusChange(focusCell ?? selectedNode?.anchor ?? data?.nodes[0]?.anchor ?? null) },
             ].map(({ on, label, icon: Icon, click }) => (
               <button
@@ -165,6 +185,17 @@ export function GraphView({ workbookId, focusCell, onFocusChange, onAsk }: Props
               </button>
             ))}
           </div>
+          {!focusCell && sheets.length > 1 && (
+            <select
+              value={sheet}
+              onChange={(event) => setShownSheet(event.target.value)}
+              aria-label={t.graph.sheet}
+              className="field max-w-48 rounded-lg bg-zinc-900/80 px-2 py-2 text-sm text-zinc-100"
+            >
+              <option value="">{t.graph.allSheets}</option>
+              {sheets.map((name) => <option key={name} value={name}>{name}</option>)}
+            </select>
+          )}
           <form
             onSubmit={(e) => { e.preventDefault(); if (draft.trim()) { onFocusChange(draft.trim()); setDraft(""); } }}
             className="field flex items-center gap-2 rounded-lg bg-zinc-900/80 px-3 py-2 text-sm"
@@ -173,6 +204,7 @@ export function GraphView({ workbookId, focusCell, onFocusChange, onAsk }: Props
             <input
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
+              aria-label={t.graph.tracePlaceholder}
               placeholder={focusCell ?? t.graph.tracePlaceholder}
               className="w-52 bg-transparent font-mono text-zinc-100 outline-none placeholder:font-sans placeholder:text-zinc-500"
             />
@@ -182,8 +214,15 @@ export function GraphView({ workbookId, focusCell, onFocusChange, onAsk }: Props
               {focusCell ? t.graph.traceInfo(focusCell) : ""}
               {t.graph.counts(data.nodes.length, data.edges.length)}
               {issueCount > 0 && <> · <span className="text-rose-300">{t.graph.issueNodes(issueCount)}</span></>}
-              {data.truncated && t.graph.truncated}
+
             </span>
+          )}
+          {data?.truncated && (
+            <p className="w-full rounded-md border border-amber-400/20 bg-zinc-900/95 px-2.5 py-1.5 text-xs text-amber-200" role="status">
+              {data.mode === "overview"
+                ? t.graph.overviewLimited(data.total_nodes ?? data.nodes.length, data.total_edges ?? data.edges.length)
+                : t.graph.truncated}
+            </p>
           )}
         </div>
 
@@ -202,6 +241,8 @@ export function GraphView({ workbookId, focusCell, onFocusChange, onAsk }: Props
           <div className="grid h-full place-items-center px-6 text-center text-sm text-rose-200">{current.error}</div>
         ) : !data ? (
           <div className="grid h-full place-items-center"><Loader2 className="size-8 animate-spin text-blue-300" /></div>
+        ) : !data.nodes.length ? (
+          <div className="grid h-full place-items-center px-6 text-center text-sm text-zinc-500">{t.graph.noDependencies}</div>
         ) : (
           <ReactFlow
             key={key}
@@ -225,6 +266,10 @@ export function GraphView({ workbookId, focusCell, onFocusChange, onAsk }: Props
           </ReactFlow>
         )}
       </div>
+
+      {showOutputs && workbookId && (
+        <GraphOutputPicker workbook={workbookId} sheets={sheets} onOpen={startGrouped} onClose={() => setShowOutputs(false)} />
+      )}
 
       {/* Detail panel */}
       <AnimatePresence>
@@ -268,6 +313,12 @@ export function GraphView({ workbookId, focusCell, onFocusChange, onAsk }: Props
             </dl>
 
             <div className="mt-6 space-y-2">
+              <button
+                onClick={() => startGrouped(selectedNode.anchor)}
+                className="flex w-full items-center justify-center gap-2 rounded-md border border-white/10 bg-white/[0.03] py-2 text-sm text-zinc-200 transition hover:bg-white/[0.07]"
+              >
+                <Layers className="size-4" />{t.graph.resultView.grouped}
+              </button>
               {!selectedNode.focus && (
                 <button
                   onClick={() => onFocusChange(selectedNode.anchor)}

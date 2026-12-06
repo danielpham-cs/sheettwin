@@ -232,7 +232,7 @@ def _int(v) -> int:
 # ---- the workbook as stored in the IR ----------------------------------------------------------------------------
 
 class Book:
-    def __init__(self, db: Path):
+    def __init__(self, db: Path, issue_cell: str | None = None):
         con = sqlite3.connect(f"file:{Path(db).as_posix()}?mode=ro", uri=True)
         try:
             self.sheets: list[str] = json.loads(dict(con.execute("SELECT key, value FROM meta").fetchall())["sheets"])
@@ -253,17 +253,21 @@ class Book:
             self.literals: dict[str, list[float]] = {}
             for cell, v in con.execute("SELECT cell_id, value FROM literals"):
                 self.literals.setdefault(cell, []).append(v)
+            issue_query = "SELECT cell_id, group_id, kind, severity, detail FROM issues"
+            if issue_cell is not None:
+                issue_query += " WHERE cell_id = ?"
             self.all_issues = [dict(zip(("cell", "group_id", "kind", "severity", "detail"), r)) for r in con.execute(
-                "SELECT cell_id, group_id, kind, severity, detail FROM issues ORDER BY issue_id")]
+                issue_query + " ORDER BY issue_id", (issue_cell,) if issue_cell is not None else ())]
             has_ignored = con.execute("SELECT 1 FROM sqlite_master WHERE name = 'ignored_issues'").fetchone()
             self.ignored = [dict(zip(("cell", "kind", "severity", "detail", "note", "at"), r)) for r in con.execute(
                 "SELECT cell_id, kind, severity, detail, note, ignored_at FROM ignored_issues")] if has_ignored else []
             self.names = [(n, s) for n, s in con.execute("SELECT name, scope FROM names")]
             self.issues: dict[str, list[tuple[str, str]]] = {}
             marks = ",".join("?" * len(NOT_UNDERSTOOD))
+            condition = f"kind IN ({marks})" + (" AND cell_id = ?" if issue_cell is not None else "")
+            args = (*NOT_UNDERSTOOD, issue_cell) if issue_cell is not None else tuple(NOT_UNDERSTOOD)
             for cell, kind, detail in con.execute(
-                    f"SELECT DISTINCT cell_id, kind, detail FROM issues WHERE kind IN ({marks}) ORDER BY cell_id",
-                    NOT_UNDERSTOOD):
+                    f"SELECT DISTINCT cell_id, kind, detail FROM issues WHERE {condition} ORDER BY cell_id", args):
                 self.issues.setdefault(cell, []).append((kind, detail))
         finally:
             con.close()
@@ -630,10 +634,10 @@ def _recommend_one(book: Book, issue: dict, understood: dict[str, dict]) -> dict
     return None
 
 
-def recommend(db: str | Path, src: str | Path | None = None) -> dict:
+def recommend(db: str | Path, src: str | Path | None = None, *, cell: str | None = None) -> dict:
     """Every issue with a recommended fix where there is one (see the module docstring), the current contents of the
     cells involved, and the issues the user ignored."""
-    book = Book(Path(db))
+    book = Book(Path(db), issue_cell=cell)
     understood = {cell: _suggest_cell(cell, issues, book) for cell, issues in book.issues.items()}
     editable = src is not None and Path(src).suffix.lower() in EDITABLE
     out = []

@@ -5,6 +5,7 @@ import { Chat, type Message } from "@/components/Chat";
 import type { ChatControls } from "@/components/ChatList";
 import { ExportsPanel } from "@/components/ExportsPanel";
 import { FailureView, ParseReport } from "@/components/ParseStatus";
+import { AnalysisView } from "@/components/AnalysisView";
 import { GraphView } from "@/components/GraphView";
 import { ChartsView } from "@/components/ChartsView";
 import { IssuesView } from "@/components/IssuesView";
@@ -447,15 +448,30 @@ function Shell() {
             onReparsed={() => { setReloads((n) => n + 1); refresh(); }}
             onResolve={setResolving}
           />
-        ) : view === "issues" ? (
-          <IssuesView
-            key={activeId ?? "none"}
-            workbookId={activeId}
-            reloads={reloads}
-            onResolve={setResolving}
-            onOpenCell={(cell) => { setSheetFocus(cell); setView("sheets"); }}
-            onChanged={async () => { setReloads((n) => n + 1); await refresh(); }}
-          />
+        ) : view === "issues" || view === "charts" || view === "graph" ? (
+          <AnalysisView tab={view} onTab={setView}>
+            {view === "issues" ? (
+              <IssuesView
+                key={activeId ?? "none"}
+                workbookId={activeId}
+                reloads={reloads}
+                onResolve={setResolving}
+                onOpenCell={(cell) => { setSheetFocus(cell); setView("sheets"); }}
+                onChanged={async () => { setReloads((n) => n + 1); await refresh(); }}
+              />
+            ) : view === "charts" ? (
+              <ChartsView workbookId={activeId} workbookName={summary?.name} />
+            ) : (
+              <GraphView
+                key={activeId ?? "none"}
+                workbookId={activeId}
+                sheets={summary?.sheets ?? []}
+                focusCell={graphFocus}
+                onFocusChange={setGraphFocus}
+                onAsk={(cell) => { setView("chat"); send(cell); }}
+              />
+            )}
+          </AnalysisView>
         ) : view === "query" ? (
           <QueryView
             key={activeId ?? "none"}
@@ -463,8 +479,6 @@ function Shell() {
             workbookName={summary?.name}
             onOpenCell={(cell) => { setSheetFocus(cell); setView("sheets"); }}
           />
-        ) : view === "charts" ? (
-          <ChartsView workbookId={activeId} workbookName={summary?.name} />
         ) : view === "twin" ? (
           <TwinView
             projectId={project?.id ?? null}
@@ -475,13 +489,6 @@ function Shell() {
             onOpenCell={(cell) => { setSheetFocus(cell); setView("sheets"); }}
             onNewVersion={async (id) => { await refresh(id); setNotice(null); }}
             onHistoryChanged={() => setHistoryTick((n) => n + 1)}
-          />
-        ) : view === "graph" ? (
-          <GraphView
-            workbookId={activeId}
-            focusCell={graphFocus}
-            onFocusChange={setGraphFocus}
-            onAsk={(cell) => { setView("chat"); send(cell); }}
           />
         ) : (
           <Chat

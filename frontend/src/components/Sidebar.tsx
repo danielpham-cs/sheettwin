@@ -1,9 +1,10 @@
 "use client";
 
 import {
-  BookOpen, ChartPie, ChevronRight, Database, FilePlus2, FileSpreadsheet, FolderInput, FolderOutput, GitBranch, Grid3x3, Languages,
-  ListChecks, MessageSquareText, Moon, Network, Plus, Sun, Search, Trash2,
+  BookOpen, ChartNoAxesCombined, ChevronRight, Database, FilePlus2, FileSpreadsheet, FolderInput, FolderOutput, GitBranch, Grid3x3, Languages,
+  MessageSquareText, Moon, Plus, Sun, Search, Trash2,
 } from "lucide-react";
+import type { AnalysisTab } from "@/components/AnalysisView";
 import { motion } from "motion/react";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
@@ -15,7 +16,7 @@ import { StatusBadge } from "@/components/ParseStatus";
 import { useI18n } from "@/lib/i18n";
 import { useTheme } from "@/lib/theme";
 
-export type View = "chat" | "sheets" | "issues" | "query" | "graph" | "charts" | "twin";
+export type View = "chat" | "sheets" | "query" | "twin" | AnalysisTab;
 
 /** A small menu of the other projects, to move a workbook there. */
 function MoveMenu({ projects, current, onMove }: { projects: Project[]; current: string; onMove: (to: string) => void }) {
@@ -110,6 +111,7 @@ function RailButton({
 export function Sidebar({ knowledge, workbooks, activeId, panel, view, onView, onSelect, onNewData, onToggleExports, onRemove, pending = 0, chats, ...pc }: Props) {
   const { t, lang, setLang } = useI18n();
   const [theme, toggleTheme] = useTheme();
+  const analysisActive = view === "issues" || view === "charts" || view === "graph";
   const [query, setQuery] = useState("");
   // In the chat view the list shows the conversations or the files; elsewhere, the files.
   const [tab, setTab] = useState<"chats" | "files">("chats");
@@ -150,17 +152,11 @@ export function Sidebar({ knowledge, workbooks, activeId, panel, view, onView, o
         <RailButton label={t.nav.sheets} short={t.navShort.sheets} onClick={() => onView("sheets")} active={view === "sheets" && !panel}>
           <Grid3x3 className="size-5" />
         </RailButton>
-        <RailButton label={t.nav.issues} short={t.navShort.issues} onClick={() => onView("issues")} active={view === "issues" && !panel}>
-          <ListChecks className="size-5" />
-        </RailButton>
         <RailButton label={t.nav.query} short={t.navShort.query} onClick={() => onView("query")} active={view === "query" && !panel}>
           <Database className="size-5" />
         </RailButton>
-        <RailButton label={t.nav.graph} short={t.navShort.graph} onClick={() => onView("graph")} active={view === "graph" && !panel}>
-          <Network className="size-5" />
-        </RailButton>
-        <RailButton label={t.nav.charts} short={t.navShort.charts} onClick={() => onView("charts")} active={view === "charts" && !panel}>
-          <ChartPie className="size-5" />
+        <RailButton label={t.nav.analysis} short={t.navShort.analysis} onClick={() => onView(analysisActive ? view : "issues")} active={analysisActive && !panel}>
+          <ChartNoAxesCombined className="size-5" />
         </RailButton>
         <RailButton label={pending ? `${t.nav.twin} · ${t.twin.history.pending(pending)}` : t.nav.twin} short={t.navShort.twin}
           onClick={() => onView("twin")} active={view === "twin" && !panel} badge={pending}>

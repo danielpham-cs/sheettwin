@@ -81,6 +81,11 @@ export type PreviewRow = {
 export type PreviewResult = { cells: PreviewRow[]; n_changed: number; truncated: boolean; notices: { code: string; n: number }[] };
 export type IgnoredIssue = { cell: string; kind: string; severity: string; detail: string; note: string | null; at: string | null };
 export type ResolveData = { can_apply: boolean; issues: IssueEntry[]; ignored: IgnoredIssue[] };
+export type IssuePage = {
+  issues: Pick<IssueEntry, "cell" | "kind" | "severity" | "detail" | "explain" | "grid">[];
+  ignored: IgnoredIssue[];
+  counts: Partial<Record<Severity, number>>;
+};
 export type IssueKey = { cell: string; kind: string; detail: string };
 
 export type DiffResult = {
@@ -339,9 +344,20 @@ export type GraphNode = {
   issues: { count: number; severity: "high" | "medium" | "low"; kinds: string[] } | null;
 };
 
+export type GraphCell = { id: string; sheet: string; label: string; formula: string | null };
+export type GraphSource = GraphCell & { issues: number; exists_in_workbook: 0 | 1 };
+export type GraphSourceGroup = {
+  sheet: string; field_id: number | null; table_name: string | null;
+  field: string | null; cells: number; issues: number;
+};
+export type GraphPage<T> = { items: T[]; more: boolean };
+export type GraphUpstream<T> = GraphPage<T> & { target: GraphCell };
+
 export type GraphData = {
   mode: "overview" | "focus";
   focus?: string;
+  total_nodes?: number;
+  total_edges?: number;
   nodes: GraphNode[];
   edges: { source: string; target: string; weight: number }[];
   truncated?: boolean;
@@ -370,6 +386,7 @@ export type ChartData = {
     sheet: string;
     kind: string;
     fields: ChartField[];
+    total_rows: number;
     rows: { key: string; values: Record<string, unknown> }[];
   }[];
 };
@@ -562,8 +579,16 @@ export const api = {
     readStream(`/api/workbooks/${id}/chat/stream`, { message, lang }, onStep),
   llm: () => call<LlmStatus>("/api/llm"),
   catalog: (id: string) => call<CatalogBrief>(`/api/workbooks/${id}/catalog`),
-  graph: (id: string, cell?: string) =>
-    call<GraphData>(`/api/workbooks/${id}/graph${cell ? `?cell=${encodeURIComponent(cell)}` : ""}`),
+  graphOutputs: (id: string, params: URLSearchParams, signal: AbortSignal) =>
+    call<GraphPage<GraphCell>>(`/api/workbooks/${id}/graph/outputs?${params}`, { signal }),
+  graphGroups: (id: string, params: URLSearchParams, signal: AbortSignal) =>
+    call<GraphUpstream<GraphSourceGroup>>(`/api/workbooks/${id}/graph/upstream?${params}`, { signal }),
+  graphSources: (id: string, params: URLSearchParams, signal: AbortSignal) =>
+    call<GraphUpstream<GraphSource>>(`/api/workbooks/${id}/graph/upstream?${params}`, { signal }),
+  graph: (id: string, cell?: string, sheet?: string, signal?: AbortSignal) => {
+    const params = new URLSearchParams(cell ? { cell } : sheet ? { sheet } : {});
+    return call<GraphData>(`/api/workbooks/${id}/graph?${params}`, { signal });
+  },
   charts: (id: string) => call<ChartData>(`/api/workbooks/${id}/charts`),
   exports: (id: string, lang?: string) => call<ExportFile[]>(`/api/workbooks/${id}/exports${lang ? `?lang=${lang}` : ""}`),
   sheet: (id: string, name: string) => call<SheetData>(`/api/workbooks/${id}/sheet?name=${encodeURIComponent(name)}`),
@@ -572,8 +597,14 @@ export const api = {
   fixes: (id: string) => call<FixSuggestions>(`/api/workbooks/${id}/fixes`),
   applyFixes: (id: string, cells: string[]) =>
     call<IngestResult & { applied: string[] }>(`/api/workbooks/${id}/fixes/apply`, json({ cells, by: actor() })),
-  resolve: (id: string) => call<ResolveData>(`/api/workbooks/${id}/resolve`),
   preview: (id: string, edits: Record<string, string>) => call<PreviewResult>(`/api/workbooks/${id}/preview`, json({ edits })),
+  resolve: (id: string, cell: string) =>
+    call<ResolveData>(`/api/workbooks/${id}/resolve?cell=${encodeURIComponent(cell)}`),
+  issuePage: (id: string, offset: number, limit: number, severity: Severity | null, signal: AbortSignal) => {
+    const params = new URLSearchParams({ offset: String(offset), limit: String(limit) });
+    if (severity) params.set("severity", severity);
+    return call<IssuePage>(`/api/workbooks/${id}/issue-page?${params}`, { signal });
+  },
   editCells: (id: string, edits: Record<string, string>) =>
     call<IngestResult & { edited: string[] }>(`/api/workbooks/${id}/edits`, json({ edits, by: actor() })),
   ignoreIssue: (id: string, key: IssueKey, note?: string) =>
