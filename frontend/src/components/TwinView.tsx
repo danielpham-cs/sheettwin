@@ -12,6 +12,7 @@ import {
 } from "@/lib/api";
 import { useDialogFocus } from "@/lib/dialog-focus";
 import { type GraphEdge, type GraphNode, layoutHistory } from "@/lib/historyGraph";
+import { niceLabel } from "@/lib/labels";
 import { useI18n } from "@/lib/i18n";
 
 export type TwinTab = "verify" | "whatif" | "sensitivity" | "goal" | "history";
@@ -120,6 +121,40 @@ const input = "rounded-md border border-white/10 bg-black/20 px-2.5 py-1.5 text-
 const card = "rounded-lg border border-white/[0.07] bg-surface/90 p-4";
 const th = "px-3 py-2 text-left text-[11px] font-medium uppercase tracking-wider text-zinc-500";
 const td = "px-3 py-1.5 align-top";
+
+/** A cell as a person reads it: its label in words, with the cell's address small beneath it (a link to the cell).
+ * A cell without a label shows its address alone. */
+function CellName({ cell, label, onOpen }: { cell: string; label?: string | null; onOpen?: (cell: string) => void }) {
+  const nice = niceLabel(label);
+  const addr = onOpen
+    ? <button onClick={() => onOpen(cell)} className={`${btnLink} font-mono ${nice ? "text-[10.5px]" : ""}`}>{cell}</button>
+    : <span className={`font-mono text-blue-300 ${nice ? "text-[10.5px]" : ""}`}>{cell}</span>;
+  if (!nice) return addr;
+  return (
+    <span className="block min-w-0" title={`${nice} · ${cell}`}>
+      <span className="line-clamp-2 block max-w-[13rem] break-words text-zinc-200">{nice}</span>
+      {addr}
+    </span>
+  );
+}
+
+/** A titled section that folds: open by default, closed when it has more than `limit` rows. */
+function Fold({ title, rows, limit = 8, children }: { title: React.ReactNode; rows: number; limit?: number; children: React.ReactNode }) {
+  const { t } = useI18n();
+  const [open, setOpen] = useState(rows <= limit);
+  const id = useId();
+  return (
+    <div>
+      <button onClick={() => setOpen(!open)} aria-expanded={open} aria-controls={id}
+        className={`group mb-1.5 flex w-full items-center gap-1.5 rounded text-left text-[11px] font-medium uppercase tracking-wider text-zinc-500 hover:text-zinc-300 ${focus}`}>
+        <ChevronRight className={`size-3.5 transition-transform ${open ? "rotate-90" : ""}`} />
+        <span>{title}</span>
+        <span className="ml-auto normal-case tracking-normal text-zinc-500 opacity-0 transition group-hover:opacity-100">{open ? t.twin.whatif.fold.hide : t.twin.whatif.fold.show}</span>
+      </button>
+      {open && <div id={id}>{children}</div>}
+    </div>
+  );
+}
 
 /** A button that stays in place when it cannot be used: greyed out, with the reason on hover and for screen readers. */
 function Action({ onClick, href, disabled, why, busy, icon: Icon, label, tone = "ghost", className = "" }: {
@@ -494,7 +529,7 @@ function CellPicker({ pid, wid, kind, value, onChange, placeholder }: {
     <div className="relative">
       <div className={`${input} flex items-center gap-2`}>
         <Search className="size-3.5 shrink-0 text-zinc-500" />
-        <input value={open ? query : value ? `${value}${chosen?.label ? ` · ${chosen.label}` : ""}` : ""} placeholder={placeholder}
+        <input value={open ? query : value ? `${value}${chosen?.label ? ` · ${niceLabel(chosen.label)}` : ""}` : ""} placeholder={placeholder}
           onFocus={() => { setOpen(true); setQuery(""); }} onBlur={() => setTimeout(() => setOpen(false), 150)}
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={(e) => { if (e.key === "Enter" && list[0]) { onChange(list[0].cell); setOpen(false); (e.target as HTMLInputElement).blur(); } }}
@@ -508,7 +543,7 @@ function CellPicker({ pid, wid, kind, value, onChange, placeholder }: {
               <button onMouseDown={(e) => e.preventDefault()} onClick={() => { onChange(c.cell); setOpen(false); }}
                 className="flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-white/10">
                 <span className="font-mono text-blue-300">{c.cell}</span>
-                <span className="truncate text-zinc-300">{c.label}</span>
+                <span className="truncate text-zinc-300">{niceLabel(c.label)}</span>
                 <span className="ml-auto tabular-nums text-zinc-400">{fmtValue(c.value)}</span>
                 {kind === "targets" && <Pill status={c.status} />}
               </button>
@@ -527,12 +562,11 @@ function ChangeTable({ rows, onOpenCell, empty }: { rows: CellChange[]; onOpenCe
   return (
     <div className="overflow-x-auto rounded-lg border border-white/[0.07]">
       <table className="w-full text-xs">
-        <thead className="bg-white/[0.03]"><tr><th className={th}>{w.cell}</th><th className={th}>{w.label}</th><th className={`${th} text-right`}>{w.base}</th><th className={`${th} text-right`}>{w.value}</th><th className={`${th} text-right`}>{w.delta}</th><th className={th}>{w.status}</th></tr></thead>
+        <thead className="bg-white/[0.03]"><tr><th className={th}>{w.item}</th><th className={`${th} text-right`}>{w.base}</th><th className={`${th} text-right`}>{w.value}</th><th className={`${th} text-right`}>{w.delta}</th><th className={th}>{w.status}</th></tr></thead>
         <tbody>
           {rows.map((r) => (
             <tr key={r.cell} className="border-t border-white/[0.05]">
-              <td className={td}><button onClick={() => onOpenCell(r.cell)} className={`${btnLink} font-mono`}>{r.cell}</button></td>
-              <td className={`${td} text-zinc-300`} title={r.label ?? ""}><span className="block max-w-[9rem] truncate 2xl:max-w-[14rem]">{r.label}</span></td>
+              <td className={td}><CellName cell={r.cell} label={r.label} onOpen={onOpenCell} /></td>
               <td className={`${td} text-right tabular-nums text-zinc-400`}>{fmtValue(r.base)}</td>
               <td className={`${td} text-right tabular-nums font-medium text-white`}>{fmtValue(r.value)}</td>
               <td className={`${td} text-right`}><Delta d={r.delta} /></td>
@@ -619,23 +653,40 @@ function WhatIfTab({ pid, wid, by, draft, setDraft, isLatest, onOpenCell, onHist
           <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder={w.search} className="min-w-0 flex-1 bg-transparent text-sm outline-none" />
         </label>
         <ErrorLine text={listError} />
-        <ul className="mt-2 max-h-[60vh] space-y-1 overflow-y-auto pr-1">
-          {[...extra.map((c) => ({ cell: c, label: null, value: undefined, status: "input", number: true }) as ModelCell), ...listed].map((c) => (
+        {(() => {
+          const all = [...extra.map((c) => ({ cell: c, label: null, value: undefined, status: "input", number: true }) as ModelCell), ...listed];
+          // Text cells (codes, names) are rarely worth changing: they wait, folded, below the numbers.
+          const text = all.filter((c) => c.number === false && !(c.cell in values) && !query);
+          const nums = all.filter((c) => !text.includes(c));
+          const item = (c: ModelCell) => (
             <li key={c.cell} className={`rounded-md px-2.5 py-2 ring-1 ${c.cell in values ? "bg-blue-500/[0.08] ring-blue-400/30" : "bg-white/[0.02] ring-white/[0.06]"}`}>
               <div className="flex items-baseline gap-2">
-                <button onClick={() => onOpenCell(c.cell)} className={`${btnLink} font-mono`}>{c.cell}</button>
-                <span className="min-w-0 flex-1 truncate text-xs text-zinc-300" title={c.label ?? ""}>{c.label}</span>
+                <span className="min-w-0 flex-1 truncate text-xs text-zinc-200" title={niceLabel(c.label) ?? c.cell}>{niceLabel(c.label) ?? ""}</span>
+                <button onClick={() => onOpenCell(c.cell)} className={`${btnLink} shrink-0 font-mono ${c.label ? "text-[10.5px]" : ""}`}>{c.cell}</button>
               </div>
               <div className="mt-1.5 flex items-center gap-2">
                 <span className="w-24 shrink-0 truncate text-xs tabular-nums text-zinc-500" title={w.current}>{c.value === undefined ? "" : fmtValue(c.value)}</span>
                 <input value={values[c.cell] ?? ""} onChange={(e) => set(c.cell, e.target.value)} placeholder={w.newValue}
-                  aria-label={`${c.cell} ${w.newValue}`} className={`${input} min-w-0 flex-1 py-1 text-xs tabular-nums`} />
+                  aria-label={`${niceLabel(c.label) ?? c.cell} ${w.newValue}`} className={`${input} min-w-0 flex-1 py-1 text-xs tabular-nums`} />
                 {c.cell in values && <button onClick={() => set(c.cell, "")} aria-label={w.clear} className={`${btnQuiet} px-1 py-1`}><X className="size-3.5" /></button>}
               </div>
             </li>
-          ))}
-          {data && !listed.length && !extra.length && <li className="px-1 py-3 text-xs text-zinc-500">{w.noInputs}</li>}
-        </ul>
+          );
+          return (
+            <div className="mt-2 max-h-[60vh] space-y-2 overflow-y-auto pr-1">
+              <ul className="space-y-1">
+                {nums.map(item)}
+                {data && !all.length && <li className="px-1 py-3 text-xs text-zinc-500">{w.noInputs}</li>}
+              </ul>
+              {text.length > 0 && (
+                <Fold title={w.textInputs(text.length)} rows={text.length} limit={0}>
+                  <p className="mb-1.5 text-[11px] text-zinc-500">{w.textInputsHelp}</p>
+                  <ul className="space-y-1">{text.map(item)}</ul>
+                </Fold>
+              )}
+            </div>
+          );
+        })()}
         {data && data.n_inputs > data.inputs.length && <p className="mt-1 text-xs text-zinc-500">{w.more(data.n_inputs - data.inputs.length)}</p>}
       </section>
 
@@ -765,8 +816,7 @@ function SensitivityResultView({ ref_, result: r, onOpenCell }: { ref_?: string;
               return (
                 <li key={x.cell} className="grid grid-cols-[minmax(0,12rem)_1fr_auto] items-center gap-3 text-xs">
                   <span className="min-w-0 truncate" title={x.label ?? x.cell}>
-                    <button onClick={() => onOpenCell(x.cell)} className={`${btnLink} font-mono`}>{x.cell}</button>
-                    {x.label && <span className="ml-1.5 text-zinc-400">{x.label}</span>}
+                    <CellName cell={x.cell} label={x.label} onOpen={onOpenCell} />
                   </span>
                   <span className="relative h-5 rounded bg-white/[0.03]">
                     <span className="absolute top-0 h-full w-px bg-zinc-400" style={{ left: pos(base) }} />
@@ -794,7 +844,7 @@ function SensitivityResultView({ ref_, result: r, onOpenCell }: { ref_?: string;
             <tbody>
               {r.inputs.map((x) => (
                 <tr key={x.cell} className="border-t border-white/[0.05]">
-                  <td className={td}><span className="font-mono text-blue-300">{x.cell}</span>{x.label && <span className="ml-1.5 text-zinc-400">{x.label}</span>}</td>
+                  <td className={td}><CellName cell={x.cell} label={x.label} /></td>
                   <td className={`${td} text-right tabular-nums text-zinc-300`}>{fmtValue(x.value)}</td>
                   <td className={`${td} text-right tabular-nums text-zinc-200`}>{fmtValue(x.target_low)}</td>
                   <td className={`${td} text-right tabular-nums text-zinc-200`}>{fmtValue(x.target_high)}</td>
@@ -856,11 +906,11 @@ function GoalTab({ pid, wid, by, onOpenCell, onUse, onHistoryChanged }: {
           <p className="mt-3 text-lg font-semibold text-white">{g.answer(r.changing.cell, fmtValue(r.changing.value))}</p>
           <dl className="mt-3 grid gap-2 text-sm sm:grid-cols-2">
             <div className="rounded-md bg-white/[0.03] px-3 py-2">
-              <dt className="text-xs text-zinc-500"><button onClick={() => onOpenCell(r.changing.cell)} className={`${btnLink} font-mono`}>{r.changing.cell}</button> {r.changing.label}</dt>
+              <dt className="text-xs text-zinc-500"><button onClick={() => onOpenCell(r.changing.cell)} className={`${btnLink} font-mono`}>{r.changing.cell}</button> {niceLabel(r.changing.label)}</dt>
               <dd className="mt-0.5 tabular-nums text-zinc-200">{g.before} {fmtValue(r.changing.before)} → <span className="font-medium text-white">{fmtValue(r.changing.value)}</span></dd>
             </div>
             <div className="rounded-md bg-white/[0.03] px-3 py-2">
-              <dt className="text-xs text-zinc-500"><button onClick={() => onOpenCell(r.target.cell)} className={`${btnLink} font-mono`}>{r.target.cell}</button> {r.target.label}</dt>
+              <dt className="text-xs text-zinc-500"><button onClick={() => onOpenCell(r.target.cell)} className={`${btnLink} font-mono`}>{r.target.cell}</button> {niceLabel(r.target.label)}</dt>
               <dd className="mt-0.5 tabular-nums text-zinc-200">{g.before} {fmtValue(r.target.before)} → {g.achieved} <span className="font-medium text-white">{fmtValue(r.target.achieved)}</span></dd>
             </div>
           </dl>
@@ -1149,12 +1199,14 @@ function RecordDetail({ pid, rec, currentId, latest, versions, by, onCompare, on
         const g = full.result as unknown as GoalSeekResult;
         return <p className="text-sm text-zinc-200">{t.twin.goal.answer(g.changing.cell, fmtValue(g.changing.value))} → {g.target.cell} = {fmtValue(g.target.achieved)} {!g.found && <span className="text-amber-200">({t.twin.goal.notFound})</span>}</p>;
       })()}
-      {outputs.length > 0 && (
-        <div>
-          <h4 className="mb-1.5 text-[11px] font-medium uppercase tracking-wider text-zinc-500">{correction ? h.impact : h.outputs}</h4>
-          <ChangeTable rows={outputs.filter((o) => o.delta !== 0)} onOpenCell={onOpenCell} empty={t.twin.whatif.noChange} />
-        </div>
-      )}
+      {outputs.length > 0 && (() => {
+        const moved = outputs.filter((o) => o.delta !== 0);
+        return (
+          <Fold title={correction ? h.impact : h.outputs} rows={moved.length}>
+            <ChangeTable rows={moved} onOpenCell={onOpenCell} empty={t.twin.whatif.noChange} />
+          </Fold>
+        );
+      })()}
       {correction && typeof result.formula_edits === "number" && result.formula_edits > 0 && <p className="text-zinc-400">{h.formulaEdits(result.formula_edits)}</p>}
 
       {r.events.length > 0 && (
@@ -1333,30 +1385,36 @@ function ComparePicker({ pid, base, records, fileIds, versionOf, onClose, onOpen
 function CompareBody({ data, onOpenCell, inputsTitle }: { data: CompareResult; onOpenCell: (cell: string) => void; inputsTitle?: string }) {
   const { t } = useI18n();
   const h = t.twin.history;
+  const w = t.twin.whatif;
+  // Compact cells: this table sits in narrow panels too.
+  const thc = th.replace("px-3", "px-2");
+  const tdc = td.replace("px-3", "px-2");
   if (!data.inputs.length && !data.cells.length) return <p className="text-sm text-zinc-400">{h.sameAll}</p>;
+  const sections = [
+    { key: "inputs", title: inputsTitle ?? h.compareInputs, rows: data.inputs },
+    { key: "cells", title: h.compareCells(data.n_cells), rows: data.cells },
+  ];
   return (
     <div className="space-y-4 text-xs">
       {data.note && <p className="text-zinc-500">{data.note}</p>}
-      {[{ title: inputsTitle ?? h.compareInputs, rows: data.inputs }, { title: h.compareCells(data.n_cells), rows: data.cells }].map(({ title, rows }) => rows.length > 0 && (
-        <div key={title}>
-          <p className="mb-1.5 text-[11px] font-medium uppercase tracking-wider text-zinc-500">{title}</p>
+      {sections.map(({ key, title, rows }) => rows.length > 0 && (
+        <Fold key={key} title={title} rows={rows.length}>
           <div className="overflow-x-auto rounded-md border border-white/[0.07]">
             <table className="w-full">
-              <thead className="bg-white/[0.03]"><tr><th className={th}>{t.twin.whatif.cell}</th><th className={th}>{t.twin.whatif.label}</th><th className={`${th} text-right`}>{data.a.ref}</th><th className={`${th} text-right`}>{data.b.ref}</th><th className={`${th} text-right`}>{t.twin.whatif.delta}</th></tr></thead>
+              <thead className="bg-white/[0.03]"><tr><th className={thc}>{w.item}</th><th className={`${thc} text-right`}>{data.a.ref}</th><th className={`${thc} text-right`}>{data.b.ref}</th><th className={`${thc} text-right`}>{w.delta}</th></tr></thead>
               <tbody>
                 {rows.slice(0, 100).map((x) => (
                   <tr key={x.cell} className="border-t border-white/[0.05]">
-                    <td className={td}><button onClick={() => onOpenCell(x.cell)} className={`${btnLink} font-mono`}>{x.cell}</button></td>
-                    <td className={`${td} text-zinc-400`}><span className="block max-w-[12rem] truncate">{x.label}</span></td>
-                    <td className={`${td} text-right tabular-nums text-zinc-200`}>{fmtValue(x.a)}</td>
-                    <td className={`${td} text-right tabular-nums text-white`}>{fmtValue(x.b)}</td>
-                    <td className={`${td} text-right`}><Delta d={"delta" in x && typeof x.delta === "number" ? x.delta : typeof x.a === "number" && typeof x.b === "number" ? x.b - x.a : null} /></td>
+                    <td className={tdc}><CellName cell={x.cell} label={x.label} onOpen={onOpenCell} /></td>
+                    <td className={`${tdc} whitespace-nowrap text-right tabular-nums text-zinc-200`}>{fmtValue(x.a)}</td>
+                    <td className={`${tdc} whitespace-nowrap text-right tabular-nums text-white`}>{fmtValue(x.b)}</td>
+                    <td className={`${tdc} whitespace-nowrap text-right`}><Delta d={"delta" in x && typeof x.delta === "number" ? x.delta : typeof x.a === "number" && typeof x.b === "number" ? x.b - x.a : null} /></td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
-        </div>
+        </Fold>
       ))}
     </div>
   );
@@ -1366,9 +1424,9 @@ function CompareBody({ data, onOpenCell, inputsTitle }: { data: CompareResult; o
 /* The history as a git-style tree                                                                                    */
 
 const VIEW_KEY = "sheettwin.historyView";
-const ROW_H = 40;
-const LANE_W = 16;
-const GPAD = 14;
+const ROW_H = 34;
+const LANE_W = 11;
+const GPAD = 9;
 const LANE_COLORS = ["#60a5fa", "#a78bfa", "#2dd4bf", "#f472b6", "#fbbf24", "#818cf8", "#fb923c", "#4ade80"];
 const laneColor = (lane: number) => LANE_COLORS[lane % LANE_COLORS.length];
 const CLOSED = new Set(["rejected", "withdrawn"]);
@@ -1392,14 +1450,14 @@ function edgePath(e: GraphEdge): string {
  * change (hollow while pending, filled once applied, grey and crossed when rejected or withdrawn). */
 function NodeMark({ n, latestId, selected }: { n: GraphNode; latestId?: string; selected: boolean }) {
   const x = gx(n.lane), y = gy(n.row);
-  const halo = selected && <circle cx={x} cy={y} r={10} fill="none" stroke="#60a5fa" strokeOpacity={0.55} strokeWidth={2} />;
+  const halo = selected && <circle cx={x} cy={y} r={8.5} fill="none" stroke="#60a5fa" strokeOpacity={0.55} strokeWidth={2} />;
   if (n.version) {
     const head = n.version.id === latestId;
-    return <g>{halo}<circle cx={x} cy={y} r={6.5} strokeWidth={2.5} stroke={laneColor(0)} className={head ? "" : "fill-surface"} fill={head ? laneColor(0) : undefined} /></g>;
+    return <g>{halo}<circle cx={x} cy={y} r={5.5} strokeWidth={2.25} stroke={laneColor(0)} className={head ? "" : "fill-surface"} fill={head ? laneColor(0) : undefined} /></g>;
   }
   const r = n.record!;
-  if (ANALYSES.has(r.kind)) return <g>{halo}<circle cx={x} cy={y} r={4.5} fill={laneColor(n.lane)} /></g>;
-  const d = 5.5;
+  if (ANALYSES.has(r.kind)) return <g>{halo}<circle cx={x} cy={y} r={3.75} fill={laneColor(n.lane)} /></g>;
+  const d = 4.75;
   const diamond = `M${x} ${y - d}L${x + d} ${y}L${x} ${y + d}L${x - d} ${y}Z`;
   if (r.status === "pending") return <g>{halo}<path d={diamond} className="fill-surface" stroke="#fbbf24" strokeWidth={2} /></g>;
   if (CLOSED.has(r.status)) {
@@ -1468,7 +1526,7 @@ function HistoryTree({ pid, wid, versions, latest, by, records, allRecords, matc
 
   return (
     <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(22rem,30rem)]">
-      <section className={`${card} min-w-0 p-2`}>
+      <section className={`${card} min-w-0 px-1.5 py-2`}>
         {marked.length > 0 && (
           <div className="mb-2 flex flex-wrap items-center gap-2 rounded-md bg-blue-500/[0.08] px-3 py-2 text-xs text-zinc-200 ring-1 ring-blue-400/20">
             <GitCompare className="size-4 text-blue-300" />
@@ -1498,7 +1556,7 @@ function HistoryTree({ pid, wid, versions, latest, by, records, allRecords, matc
                     <button data-row={n.row} aria-current={selected || undefined} onClick={() => onSelect(selected ? null : n.key)}
                       title={dim ? tt.dimmed : undefined}
                       className={`flex h-full w-full items-center gap-2 rounded-md pr-9 text-left transition ${focus} ${selected ? "bg-blue-500/[0.10] ring-1 ring-blue-400/30" : hover !== null && hover === n.chain ? "bg-white/[0.05]" : "hover:bg-white/[0.04]"} ${dim ? "opacity-40" : ""}`}
-                      style={{ paddingLeft: width + 4 }}>
+                      style={{ paddingLeft: width + 2 }}>
                       {n.version ? (
                         <>
                           <span className="shrink-0 text-sm font-semibold text-zinc-100">v{n.version.version}</span>
@@ -1536,7 +1594,7 @@ function HistoryTree({ pid, wid, versions, latest, by, records, allRecords, matc
                 const closed = !!rec && CLOSED.has(rec.status);
                 const faded = hover !== null && hover !== e.chain;
                 return (
-                  <path key={i} d={edgePath(e)} fill="none" stroke={closed ? "#71717a" : laneColor(e.lane)} strokeWidth={e.kind === "main" ? 2.5 : 2}
+                  <path key={i} d={edgePath(e)} fill="none" stroke={closed ? "#71717a" : laneColor(e.lane)} strokeWidth={e.kind === "main" ? 2.25 : 1.75}
                     strokeDasharray={rec?.status === "pending" ? "4 3" : undefined} strokeLinecap="round"
                     opacity={faded ? 0.25 : closed ? 0.6 : 0.9} />
                 );

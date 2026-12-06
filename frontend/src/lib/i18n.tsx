@@ -620,7 +620,9 @@ const zh = {
       changes: (n: number) => `${n} 個變動`, preview: "試算", save: "存成情境", saving: "計算中…",
       note: "備註（選填，例如「利率上升 1%」）", continueFrom: (ref: string) => `從 ${ref} 繼續`, stopContinue: "改成從原始資料開始",
       outputs: "關鍵輸出", changed: (n: number) => `變動的公式格（${n.toLocaleString()}）`, truncated: "只列出前 200 格",
-      noChange: "沒有任何公式格改變", cell: "儲存格", label: "標籤", base: "原本", value: "改後", delta: "差", status: "可信度",
+      noChange: "沒有任何公式格改變", cell: "儲存格", label: "標籤", item: "項目",
+      textInputs: (n: number) => `文字欄位（${n}）`, textInputsHelp: "代碼、名稱這類文字，通常不需要在假設情境裡改",
+      fold: { show: "展開", hide: "收合" }, base: "原本", value: "改後", delta: "差", status: "可信度",
       saved: (ref: string) => `已存成 ${ref}`, propose: "提為正式修正…", hint: "在左邊輸入新值，按「試算」看結果；原始檔不會改動。",
     },
     sensitivity: {
@@ -1395,7 +1397,9 @@ const en: typeof zh = {
       changes: (n: number) => `${n} change${n === 1 ? "" : "s"}`, preview: "Try it", save: "Save as scenario", saving: "Computing…",
       note: "Note (optional, e.g. \"rate up 1%\")", continueFrom: (ref: string) => `Continuing ${ref}`, stopContinue: "Start from the stored data instead",
       outputs: "Key outputs", changed: (n: number) => `Formula cells that changed (${n.toLocaleString()})`, truncated: "Only the first 200 are listed",
-      noChange: "No formula cell changed", cell: "Cell", label: "Label", base: "Before", value: "After", delta: "Change", status: "Trust",
+      noChange: "No formula cell changed", cell: "Cell", label: "Label", item: "Item",
+      textInputs: (n: number) => `Text cells (${n})`, textInputsHelp: "Codes and names: rarely worth changing in a scenario",
+      fold: { show: "Show", hide: "Hide" }, base: "Before", value: "After", delta: "Change", status: "Trust",
       saved: (ref: string) => `Saved as ${ref}`, propose: "Propose as a correction…", hint: "Type new values on the left and press Try it to see the effect; the original file is not changed.",
     },
     sensitivity: {
