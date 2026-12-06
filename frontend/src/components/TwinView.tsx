@@ -127,8 +127,8 @@ const td = "px-3 py-1.5 align-top";
 function CellName({ cell, label, onOpen }: { cell: string; label?: string | null; onOpen?: (cell: string) => void }) {
   const nice = niceLabel(label);
   const addr = onOpen
-    ? <button onClick={() => onOpen(cell)} className={`${btnLink} font-mono ${nice ? "text-[10.5px]" : ""}`}>{cell}</button>
-    : <span className={`font-mono text-blue-300 ${nice ? "text-[10.5px]" : ""}`}>{cell}</span>;
+    ? <button onClick={() => onOpen(cell)} className={`${btnLink} font-mono ${nice ? "text-xs" : ""}`}>{cell}</button>
+    : <span className={`font-mono text-blue-300 ${nice ? "text-xs" : ""}`}>{cell}</span>;
   if (!nice) return addr;
   return (
     <span className="block min-w-0" title={`${nice} · ${cell}`}>
@@ -146,10 +146,10 @@ function Fold({ title, rows, limit = 8, children }: { title: React.ReactNode; ro
   return (
     <div>
       <button onClick={() => setOpen(!open)} aria-expanded={open} aria-controls={id}
-        className={`group mb-1.5 flex w-full items-center gap-1.5 rounded text-left text-[11px] font-medium uppercase tracking-wider text-zinc-500 hover:text-zinc-300 ${focus}`}>
+        className={`group mb-1.5 flex w-full items-center gap-1.5 rounded text-left text-xs font-medium text-zinc-400 hover:text-zinc-200 ${focus}`}>
         <ChevronRight className={`size-3.5 transition-transform ${open ? "rotate-90" : ""}`} />
         <span>{title}</span>
-        <span className="ml-auto normal-case tracking-normal text-zinc-500 opacity-0 transition group-hover:opacity-100">{open ? t.twin.whatif.fold.hide : t.twin.whatif.fold.show}</span>
+        <span className="ml-auto text-zinc-500 opacity-0 transition group-hover:opacity-100">{open ? t.twin.whatif.fold.hide : t.twin.whatif.fold.show}</span>
       </button>
       {open && <div id={id}>{children}</div>}
     </div>
@@ -561,7 +561,7 @@ function ChangeTable({ rows, onOpenCell, empty }: { rows: CellChange[]; onOpenCe
   if (!rows.length) return <p className="text-xs text-zinc-500">{empty}</p>;
   return (
     <div className="overflow-x-auto rounded-lg border border-white/[0.07]">
-      <table className="w-full text-xs">
+      <table className="w-full text-[13px]">
         <thead className="bg-white/[0.03]"><tr><th className={th}>{w.item}</th><th className={`${th} text-right`}>{w.base}</th><th className={`${th} text-right`}>{w.value}</th><th className={`${th} text-right`}>{w.delta}</th><th className={th}>{w.status}</th></tr></thead>
         <tbody>
           {rows.map((r) => (
@@ -661,13 +661,13 @@ function WhatIfTab({ pid, wid, by, draft, setDraft, isLatest, onOpenCell, onHist
           const item = (c: ModelCell) => (
             <li key={c.cell} className={`rounded-md px-2.5 py-2 ring-1 ${c.cell in values ? "bg-blue-500/[0.08] ring-blue-400/30" : "bg-white/[0.02] ring-white/[0.06]"}`}>
               <div className="flex items-baseline gap-2">
-                <span className="min-w-0 flex-1 truncate text-xs text-zinc-200" title={niceLabel(c.label) ?? c.cell}>{niceLabel(c.label) ?? ""}</span>
-                <button onClick={() => onOpenCell(c.cell)} className={`${btnLink} shrink-0 font-mono ${c.label ? "text-[10.5px]" : ""}`}>{c.cell}</button>
+                <span className="min-w-0 flex-1 truncate text-[13px] text-zinc-200" title={niceLabel(c.label) ?? c.cell}>{niceLabel(c.label) ?? ""}</span>
+                <button onClick={() => onOpenCell(c.cell)} className={`${btnLink} shrink-0 font-mono text-xs`}>{c.cell}</button>
               </div>
               <div className="mt-1.5 flex items-center gap-2">
-                <span className="w-24 shrink-0 truncate text-xs tabular-nums text-zinc-500" title={w.current}>{c.value === undefined ? "" : fmtValue(c.value)}</span>
+                <span className="w-24 shrink-0 truncate text-[13px] tabular-nums text-zinc-400" title={w.current}>{c.value === undefined ? "" : fmtValue(c.value)}</span>
                 <input value={values[c.cell] ?? ""} onChange={(e) => set(c.cell, e.target.value)} placeholder={w.newValue}
-                  aria-label={`${niceLabel(c.label) ?? c.cell} ${w.newValue}`} className={`${input} min-w-0 flex-1 py-1 text-xs tabular-nums`} />
+                  aria-label={`${niceLabel(c.label) ?? c.cell} ${w.newValue}`} className={`${input} min-w-0 flex-1 py-1 text-[13px] tabular-nums`} />
                 {c.cell in values && <button onClick={() => set(c.cell, "")} aria-label={w.clear} className={`${btnQuiet} px-1 py-1`}><X className="size-3.5" /></button>}
               </div>
             </li>
@@ -680,7 +680,7 @@ function WhatIfTab({ pid, wid, by, draft, setDraft, isLatest, onOpenCell, onHist
               </ul>
               {text.length > 0 && (
                 <Fold title={w.textInputs(text.length)} rows={text.length} limit={0}>
-                  <p className="mb-1.5 text-[11px] text-zinc-500">{w.textInputsHelp}</p>
+                  <p className="mb-1.5 text-xs text-zinc-500">{w.textInputsHelp}</p>
                   <ul className="space-y-1">{text.map(item)}</ul>
                 </Fold>
               )}
@@ -1395,7 +1395,7 @@ function CompareBody({ data, onOpenCell, inputsTitle }: { data: CompareResult; o
     { key: "cells", title: h.compareCells(data.n_cells), rows: data.cells },
   ];
   return (
-    <div className="space-y-4 text-xs">
+    <div className="space-y-4 text-[13px]">
       {data.note && <p className="text-zinc-500">{data.note}</p>}
       {sections.map(({ key, title, rows }) => rows.length > 0 && (
         <Fold key={key} title={title} rows={rows.length}>
@@ -1424,7 +1424,7 @@ function CompareBody({ data, onOpenCell, inputsTitle }: { data: CompareResult; o
 /* The history as a git-style tree                                                                                    */
 
 const VIEW_KEY = "sheettwin.historyView";
-const ROW_H = 34;
+const ROW_H = 36;
 const LANE_W = 11;
 const GPAD = 9;
 const LANE_COLORS = ["#60a5fa", "#a78bfa", "#2dd4bf", "#f472b6", "#fbbf24", "#818cf8", "#fb923c", "#4ade80"];
@@ -1560,15 +1560,15 @@ function HistoryTree({ pid, wid, versions, latest, by, records, allRecords, matc
                       {n.version ? (
                         <>
                           <span className="shrink-0 text-sm font-semibold text-zinc-100">v{n.version.version}</span>
-                          <span className="shrink-0 font-mono text-[11px] text-zinc-500">{n.version.id.slice(0, 7)}</span>
+                          <span className="shrink-0 font-mono text-xs text-zinc-500">{n.version.id.slice(0, 7)}</span>
                           {n.version.id === latest?.id && <span className="shrink-0 rounded bg-emerald-400/10 px-1.5 text-[11px] text-emerald-300 ring-1 ring-emerald-400/25">{h.currentVersion}</span>}
                           {n.version.id === wid && <span className="shrink-0 rounded bg-blue-400/10 px-1.5 text-[11px] text-blue-200 ring-1 ring-blue-400/25">{tt.opened}</span>}
                           <span className="min-w-0 flex-1" />
-                          <span title={when(n.version.first_uploaded)} className="shrink-0 text-[11px] tabular-nums text-zinc-500">{short(n.version.first_uploaded)}</span>
+                          <span title={when(n.version.first_uploaded)} className="shrink-0 text-xs tabular-nums text-zinc-500">{short(n.version.first_uploaded)}</span>
                         </>
                       ) : r && (
                         <>
-                          <span className="w-9 shrink-0 font-mono text-xs text-zinc-300">{r.ref}</span>
+                          <span className="w-10 shrink-0 font-mono text-[13px] text-zinc-300">{r.ref}</span>
                           <Icon className="size-3.5 shrink-0" style={{ color: ANALYSES.has(r.kind) ? laneColor(n.lane) : undefined }} />
                           <span className={`min-w-0 truncate text-sm ${CLOSED.has(r.status) ? "text-zinc-500 line-through decoration-zinc-600" : "text-zinc-100"}`}>{summarize(r)}</span>
                           {r.source === "agent" && <span title={h.agentNote} className="flex shrink-0 items-center gap-0.5 rounded bg-violet-400/10 px-1.5 text-[11px] text-violet-200 ring-1 ring-violet-300/20"><Bot className="size-3" />AI</span>}
@@ -1577,7 +1577,7 @@ function HistoryTree({ pid, wid, versions, latest, by, records, allRecords, matc
                           {target && <span title={n.mergedInto ? tt.mergedExisting(target.version) : undefined}
                             className="shrink-0 rounded bg-emerald-400/10 px-1.5 text-[11px] text-emerald-300 ring-1 ring-emerald-400/20">{tt.mergedInto(target.version)}</span>}
                           <span className="min-w-0 flex-1" />
-                          <span title={`${r.author} · ${when(r.created)}`} className="hidden shrink-0 truncate text-[11px] tabular-nums text-zinc-500 sm:block">{r.author} · {short(r.created)}</span>
+                          <span title={`${r.author} · ${when(r.created)}`} className="hidden shrink-0 truncate text-xs tabular-nums text-zinc-500 sm:block">{r.author} · {short(r.created)}</span>
                         </>
                       )}
                     </button>
@@ -1607,7 +1607,7 @@ function HistoryTree({ pid, wid, versions, latest, by, records, allRecords, matc
             </svg>
           </div>
         )}
-        <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-white/[0.06] px-2 pt-2 text-[11px] text-zinc-500">
+        <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-white/[0.06] px-2 pt-2 text-xs text-zinc-500">
           {([["version", <circle key="v" cx={7} cy={7} r={4.5} strokeWidth={2} stroke={laneColor(0)} className="fill-surface" />],
             ["analysis", <circle key="a" cx={7} cy={7} r={4} fill={laneColor(1)} />],
             ["pending", <path key="p" d="M7 2.5L11.5 7L7 11.5L2.5 7Z" className="fill-surface" stroke="#fbbf24" strokeWidth={1.8} />],

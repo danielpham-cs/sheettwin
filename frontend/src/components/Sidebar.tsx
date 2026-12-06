@@ -175,8 +175,9 @@ export function Sidebar({ knowledge, workbooks, activeId, panel, view, onView, o
         </div>
       </nav>
 
-      {/* Workbook list */}
-      <aside className={`${view === "graph" || view === "sheets" ? "md:hidden" : "md:flex"} hidden w-72 flex-col border-r border-white/5 bg-white/[0.02]`}>
+      {/* Project, files and chats: only beside the chat. The other views are about one file and name it in their own
+          bar at the top (project › file, with a switcher), so the column would only take room from them. */}
+      <aside className={`${view === "chat" ? "md:flex" : "md:hidden"} hidden w-72 flex-col border-r border-white/5 bg-white/[0.02]`}>
         <div className="border-b border-white/5 px-3 pb-3 pt-4">
           <ProjectSwitcher {...pc} />
           <button onClick={knowledge.onOpen} title={t.knowledge.open}
