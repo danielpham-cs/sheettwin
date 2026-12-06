@@ -132,7 +132,7 @@ function CellName({ cell, label, onOpen }: { cell: string; label?: string | null
   if (!nice) return addr;
   return (
     <span className="block min-w-0" title={`${nice} · ${cell}`}>
-      <span className="line-clamp-2 block max-w-[13rem] break-words text-zinc-200">{nice}</span>
+      <span className="line-clamp-2 block max-w-[18rem] break-words text-zinc-200">{nice}</span>
       {addr}
     </span>
   );
@@ -278,7 +278,7 @@ export function TwinView({ projectId, workbookId, versions, openRef, onOpened, o
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto p-4 md:p-6">
-      <div className="mx-auto max-w-6xl">
+      <div className="mx-auto max-w-[92rem]">
         <div className="flex flex-wrap items-start gap-3">
           <div className="min-w-0 flex-1">
             <h2 className="flex items-center gap-2 text-base font-semibold text-white"><GitBranch className="size-4 text-blue-300" />{s.title}</h2>
@@ -1525,7 +1525,7 @@ function HistoryTree({ pid, wid, versions, latest, by, records, allRecords, matc
   const selVersion = selNode?.version;
 
   return (
-    <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(22rem,30rem)]">
+    <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(24rem,38rem)]">
       <section className={`${card} min-w-0 px-1.5 py-2`}>
         {marked.length > 0 && (
           <div className="mb-2 flex flex-wrap items-center gap-2 rounded-md bg-blue-500/[0.08] px-3 py-2 text-xs text-zinc-200 ring-1 ring-blue-400/20">
