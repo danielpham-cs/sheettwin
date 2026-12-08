@@ -1,6 +1,6 @@
 "use client";
 
-import { CircleAlert, CircleCheck, Copy, FlaskConical, Loader2, UploadCloud, X } from "lucide-react";
+import { CircleAlert, CircleCheck, Copy, FlaskConical, FolderOpen, Loader2, UploadCloud, X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useRef, useState } from "react";
 import { api, ApiError, type IngestResult } from "@/lib/api";
@@ -13,9 +13,11 @@ type Props = {
   onClose: () => void;
   /** One file (or the sample) was added. */
   onDone: (result: IngestResult) => void;
-  /** Several files were added: the ones the server stored, in upload order, and how many were refused. */
-  onDoneMany: (results: IngestResult[], refused: number) => void;
+  /** The files the server stored, in upload order, plus refused and (on cancellation) skipped counts. */
+  onDoneMany: (results: IngestResult[], refused: number, skipped?: number) => void;
 };
+
+const EXTENSIONS = [".xlsx", ".xlsm", ".xls", ".ods", ".csv", ".tsv"];
 
 /** A file of a multi-file upload: waiting, being parsed, stored (parsed, a duplicate, or unparseable), or refused. */
 type Item = { name: string; state: "queued" | "parsing" | "done" | "refused"; result?: IngestResult; error?: string };
@@ -27,46 +29,72 @@ export function UploadDialog({ open, project, onClose, onDone, onDoneMany }: Pro
   const [error, setError] = useState<string | null>(null);
   const [items, setItems] = useState<Item[]>([]);
   const input = useRef<HTMLInputElement>(null);
+  const folder = useRef<HTMLInputElement>(null);
+  const activeUpload = useRef<{ cancelled: boolean } | null>(null);
   const box = useDialogFocus<HTMLDivElement>(open);
 
   useEffect(() => {
     if (!open) return;
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && !busy && close();
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && cancel();
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   });
 
   function close() {
+    setOver(false);
     setItems([]);
     setError(null);
     onClose();
+  }
+
+  function cancel() {
+    if (activeUpload.current) {
+      // The current request may already be writing on the server. Let it finish and stop the queue here.
+      activeUpload.current.cancelled = true;
+      setBusy(t.upload.finishing);
+    }
+    close();
   }
 
   const reason = (e: unknown) =>
     e instanceof ApiError && e.kind === "unsupported_type" ? t.failure.unsupported(String(e.info?.ext ?? "")) : (e as Error).message;
 
   async function run(label: string, task: () => Promise<IngestResult>) {
+    if (activeUpload.current) return;
+    const job = { cancelled: false };
+    activeUpload.current = job;
     setBusy(label);
     setError(null);
     setItems([]);
     try {
-      onDone(await task());
-      close();
+      const result = await task();
+      if (job.cancelled) onDoneMany([result], 0, 0);
+      else {
+        onDone(result);
+        close();
+      }
     } catch (e) {
-      setError(reason(e));
+      if (job.cancelled) onDoneMany([], 1, 0);
+      else setError(reason(e));
     } finally {
+      activeUpload.current = null;
       setBusy(null);
     }
   }
 
   // Several files: one after the other (parsing is heavy, and the server numbers uploads in the order they arrive).
   async function runMany(files: File[]) {
+    const job = { cancelled: false };
+    activeUpload.current = job;
     setError(null);
-    const list: Item[] = files.map((f) => ({ name: f.name, state: "queued" }));
+    const list: Item[] = files.map((f) => ({ name: f.webkitRelativePath || f.name, state: "queued" }));
     setItems(list);
-    const update = (i: number, patch: Partial<Item>) => { list[i] = { ...list[i], ...patch }; setItems([...list]); };
-    for (let i = 0; i < files.length; i++) {
-      setBusy(t.upload.parsingMany(i + 1, files.length, files[i].name));
+    const update = (i: number, patch: Partial<Item>) => {
+      list[i] = { ...list[i], ...patch };
+      if (!job.cancelled) setItems([...list]);
+    };
+    for (let i = 0; i < files.length && !job.cancelled; i++) {
+      setBusy(t.upload.parsingMany(i + 1, files.length, list[i].name));
       update(i, { state: "parsing" });
       try {
         update(i, { state: "done", result: await api.upload(files[i], project) });
@@ -74,18 +102,26 @@ export function UploadDialog({ open, project, onClose, onDone, onDoneMany }: Pro
         update(i, { state: "refused", error: reason(e) });
       }
     }
+    activeUpload.current = null;
     setBusy(null);
     const stored = list.flatMap((x) => (x.result ? [x.result] : []));
-    const refused = list.length - stored.length;
-    onDoneMany(stored, refused);
+    const refused = list.filter((x) => x.state === "refused").length;
+    const skipped = job.cancelled ? list.length - stored.length - refused : undefined;
+    onDoneMany(stored, refused, skipped);
     // Close when everything went in cleanly; otherwise keep the list open so the user sees which files did not.
-    if (!refused && stored.every((r) => !r.failed)) close();
+    if (!job.cancelled && !refused && stored.every((r) => !r.failed)) close();
   }
 
-  function upload(files: FileList | null | undefined) {
-    const all = Array.from(files ?? []);
-    if (all.length === 1) run(t.upload.parsing(all[0].name), () => api.upload(all[0], project));
+  function upload(files: FileList | null, fromFolder = false) {
+    if (activeUpload.current || !files?.length) return;
+    const all = Array.from(files).filter((f) => !fromFolder ||
+      EXTENSIONS.some((ext) => f.name.toLowerCase().endsWith(ext)));
+    if (all.length === 1) run(t.upload.parsing(all[0].webkitRelativePath || all[0].name), () => api.upload(all[0], project));
     else if (all.length > 1) runMany(all);
+    else {
+      setItems([]);
+      setError(t.upload.noWorkbooksInFolder);
+    }
   }
 
   const finished = !busy && items.length > 0;
@@ -111,14 +147,14 @@ export function UploadDialog({ open, project, onClose, onDone, onDoneMany }: Pro
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.97, y: 8 }}
             transition={{ type: "spring", stiffness: 380, damping: 30 }}
-            className="field w-full max-w-lg rounded-xl bg-zinc-950/90 p-6 shadow-2xl"
+            className="field max-h-[calc(100dvh-2rem)] w-full min-w-0 max-w-lg overflow-y-auto overscroll-contain rounded-xl bg-zinc-950/90 p-4 shadow-2xl sm:p-6"
           >
             <div className="mb-5 flex items-start justify-between">
               <div>
                 <h2 id="upload-title" className="text-lg font-semibold">{t.upload.title}</h2>
                 <p className="mt-1 text-sm text-zinc-400">{t.upload.intro}</p>
               </div>
-              <button onClick={close} disabled={!!busy} aria-label={t.app.close} className="rounded-lg p-1.5 text-zinc-500 hover:bg-white/5 hover:text-white">
+              <button onClick={cancel} aria-label={t.app.close} className="rounded-lg p-1.5 text-zinc-500 hover:bg-white/5 hover:text-white">
                 <X className="size-5" />
               </button>
             </div>
@@ -136,7 +172,7 @@ export function UploadDialog({ open, project, onClose, onDone, onDoneMany }: Pro
               {busy ? (
                 <>
                   <Loader2 className="size-10 animate-spin text-blue-300" />
-                  <span className="text-sm text-zinc-300">{busy}</span>
+                  <span role="status" className="max-w-full break-all text-sm text-zinc-300">{busy}</span>
                 </>
               ) : (
                 <>
@@ -148,8 +184,21 @@ export function UploadDialog({ open, project, onClose, onDone, onDoneMany }: Pro
                 </>
               )}
             </button>
-            <input ref={input} type="file" multiple accept=".xlsx,.xlsm,.xls,.ods,.csv,.tsv" hidden
+            <input ref={input} type="file" multiple accept={EXTENSIONS.join(",")} hidden
               onChange={(e) => { upload(e.target.files); e.target.value = ""; }} />
+            <input
+              ref={(el) => { folder.current = el; if (el) el.webkitdirectory = true; }}
+              type="file" multiple hidden
+              onChange={(e) => { upload(e.target.files, true); e.target.value = ""; }}
+            />
+            {!busy && (
+              <button
+                onClick={() => folder.current?.click()}
+                className="mt-3 flex w-full items-center justify-center gap-2 rounded-md border border-white/10 bg-white/[0.03] px-3 py-2.5 text-sm text-zinc-200 hover:bg-white/[0.06]"
+              >
+                <FolderOpen className="size-4 shrink-0 text-blue-300" />{t.upload.chooseFolder}
+              </button>
+            )}
 
             {items.length > 0 && (
               <ul className="mt-4 max-h-60 space-y-1 overflow-y-auto rounded-lg border border-white/[0.07] bg-white/[0.02] p-2 text-sm">
@@ -157,7 +206,7 @@ export function UploadDialog({ open, project, onClose, onDone, onDoneMany }: Pro
                   <li key={i} className="flex items-start gap-2 rounded-md px-2 py-1.5">
                     <ItemIcon item={x} />
                     <span className="min-w-0 flex-1">
-                      <span className="block truncate text-zinc-200">{x.name}</span>
+                      <span title={x.name} className="block truncate text-zinc-200">{x.name}</span>
                       <span className={`block text-xs ${x.state === "refused" || x.result?.failed ? "text-rose-300" : "text-zinc-500"}`}>
                         {itemText(x, t)}
                       </span>
@@ -168,14 +217,14 @@ export function UploadDialog({ open, project, onClose, onDone, onDoneMany }: Pro
             )}
 
             {error && (
-              <p className="mt-3 rounded-md border border-rose-400/20 bg-rose-500/10 px-3 py-2 text-sm text-rose-200">{error}</p>
+              <p role="alert" className="mt-3 rounded-md border border-rose-400/20 bg-rose-500/10 px-3 py-2 text-sm text-rose-200">{error}</p>
             )}
 
             {finished ? (
               <button onClick={close} className="mt-4 w-full rounded-md bg-blue-600 py-2.5 text-sm font-medium text-white hover:bg-blue-500">
                 {t.upload.done}
               </button>
-            ) : (
+            ) : !busy && (
               <>
                 <div className="mt-5 flex items-center gap-3">
                   <span className="h-px flex-1 bg-white/10" />
@@ -183,14 +232,18 @@ export function UploadDialog({ open, project, onClose, onDone, onDoneMany }: Pro
                   <span className="h-px flex-1 bg-white/10" />
                 </div>
                 <button
-                  disabled={!!busy}
                   onClick={() => run(t.upload.sampling, () => api.sample(project))}
-                  className="mt-4 flex w-full items-center justify-center gap-2 rounded-md border border-white/10 bg-white/[0.03] py-2.5 text-sm text-zinc-200 transition hover:border-cyan-300/40 hover:bg-cyan-400/5 disabled:opacity-50"
+                  className="mt-4 flex w-full items-center justify-center gap-2 rounded-md border border-white/10 bg-white/[0.03] py-2.5 text-sm text-zinc-200 transition hover:border-cyan-300/40 hover:bg-cyan-400/5"
                 >
                   <FlaskConical className="size-4 text-cyan-300" />
                   {t.upload.sample}
                 </button>
               </>
+            )}
+            {!finished && (
+              <button onClick={cancel} className="mt-3 w-full rounded-md px-3 py-2 text-sm text-zinc-300 hover:bg-white/[0.06]">
+                {t.upload.cancel}
+              </button>
             )}
           </motion.div>
         </motion.div>
