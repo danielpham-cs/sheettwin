@@ -122,7 +122,7 @@ export function ProjectSwitcher({ projects, activeProject, onProject, onCreatePr
               <p className="mt-1.5 text-[11px] text-zinc-500">{s.keysHint}</p>
               <div className="mt-3 flex items-center justify-end gap-2">
                 <button type="button" onClick={() => setMode("list")} className="rounded-md px-2.5 py-1 text-xs text-zinc-300 hover:bg-white/10">{s.cancel}</button>
-                <button type="submit" disabled={!name_} className="rounded-md bg-blue-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-blue-500 disabled:opacity-40">
+                <button type="submit" disabled={!name_} className="rounded-md bg-blue-600 px-2.5 py-1 text-xs font-medium text-snow hover:bg-blue-500 disabled:opacity-40">
                   {mode === "create" ? s.createButton : s.save}
                 </button>
               </div>
@@ -133,7 +133,7 @@ export function ProjectSwitcher({ projects, activeProject, onProject, onCreatePr
               <p className="mt-1.5 text-xs leading-relaxed text-zinc-400">{s.removeConfirm(name)}</p>
               <div className="mt-3 flex justify-end gap-2">
                 <button autoFocus onClick={() => setMode("list")} className="rounded-md px-2.5 py-1 text-xs text-zinc-300 hover:bg-white/10">{s.cancel}</button>
-                <button onClick={act(() => onDeleteProject(active.id))} className="rounded-md bg-rose-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-rose-500">{s.removeButton}</button>
+                <button onClick={act(() => onDeleteProject(active.id))} className="rounded-md bg-rose-600 px-2.5 py-1 text-xs font-medium text-snow hover:bg-rose-500">{s.removeButton}</button>
               </div>
             </div>
           ) : (<>

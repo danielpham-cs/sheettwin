@@ -732,7 +732,7 @@ export function Chat({ summary, messages, pending, busy = false, conversation, l
               onClick={() => submit()}
               disabled={disabled || !draft.trim()}
               aria-label={t.chat.send}
-              className="grid size-9 shrink-0 place-items-center rounded-lg bg-blue-600 sm:size-10 text-snow shadow-lg transition enabled:hover:bg-blue-500 disabled:from-zinc-700 disabled:to-zinc-700 disabled:text-zinc-500 disabled:shadow-none"
+              className="grid size-9 shrink-0 place-items-center rounded-lg bg-blue-600 sm:size-10 text-snow shadow-lg transition enabled:hover:bg-blue-500 disabled:cursor-not-allowed disabled:opacity-45 disabled:shadow-none"
             >
               <ArrowUp className="size-5" />
             </button>

@@ -124,7 +124,7 @@ export function ChatList({ chats, query }: { chats: ChatControls; query: string 
                           <p className="mt-1 leading-relaxed text-zinc-400">{s.removeBody}</p>
                           <div className="mt-2.5 flex justify-end gap-2">
                             <button autoFocus onClick={() => setConfirming(null)} className="rounded-md px-2.5 py-1 text-zinc-300 hover:bg-white/10">{t.sidebar.cancel}</button>
-                            <button onClick={() => remove(x.id)} className="rounded-md bg-rose-600 px-2.5 py-1 font-medium text-white hover:bg-rose-500">{s.removeButton}</button>
+                            <button onClick={() => remove(x.id)} className="rounded-md bg-rose-600 px-2.5 py-1 font-medium text-snow hover:bg-rose-500">{s.removeButton}</button>
                           </div>
                         </div>
                       )}
