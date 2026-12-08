@@ -218,7 +218,12 @@ const zh = {
       more: "SheetTwin 還能做什麼",
     },
     newData: "新增資料",
-    showInGraph: (cell: string) => `在依賴圖中查看 ${cell}`,
+    showInGraph: (cell: string, name?: string): string => name ? `在依賴圖中查看 ${name}（${cell}）` : `在依賴圖中查看 ${cell}`,
+    // Field names of the data the AI answers from, when an answer repeats them: said in words instead.
+    terms: {
+      likely_mistakes_total: "可能的錯誤數", likely_mistakes: "可能的錯誤", more_likely_mistakes: "其他可能的錯誤",
+      worth_a_look: "值得留意", issues_total: "問題總數",
+    } as Record<string, string>,
     placeholder: "問點什麼，或輸入儲存格位址，例如 Quote!J13",
     placeholderEmpty: "先新增一份活頁簿",
     send: "送出",
@@ -1000,7 +1005,11 @@ const en: typeof zh = {
       more: "What else SheetTwin does",
     },
     newData: "Add data",
-    showInGraph: (cell: string) => `Show ${cell} in the graph`,
+    showInGraph: (cell: string, name?: string): string => name ? `Show ${name} (${cell}) in the graph` : `Show ${cell} in the graph`,
+    terms: {
+      likely_mistakes_total: "likely mistakes", likely_mistakes: "likely mistakes", more_likely_mistakes: "more likely mistakes",
+      worth_a_look: "worth a look", issues_total: "issues in all",
+    } as Record<string, string>,
     placeholder: "Ask something, or type a cell address such as Quote!J13",
     placeholderEmpty: "Add a workbook first",
     send: "Send",
