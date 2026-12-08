@@ -67,7 +67,7 @@ export function ChatList({ chats, query }: { chats: ChatControls; query: string 
         </button>
       </div>
       {error && <p className="mx-4 mt-2 rounded-md bg-rose-500/10 px-2.5 py-1.5 text-xs text-rose-200">{error}</p>}
-      <ul className="mt-2 flex-1 overflow-y-auto px-3 pb-4" aria-label={s.heading}>
+      <ul className="mt-2 flex-1 overflow-y-auto px-3 pb-4 pt-1.5" aria-label={s.heading}>
         {unsaved && !q && (
           <li>
             <div className="flex items-center gap-2.5 rounded-md bg-blue-500/10 px-3 py-2 text-sm text-white ring-1 ring-blue-400/30">
