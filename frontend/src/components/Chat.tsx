@@ -498,9 +498,9 @@ export function Chat({ summary, messages, pending, busy = false, conversation, l
       </header>
 
       {/* Messages */}
-      <div ref={scroller} className="flex-1 overflow-y-auto">
+      <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto">
         {/* A live log: screen readers read each new message; aria-busy holds the answer back until it is complete */}
-        <div role="log" aria-live="polite" aria-busy={pending} className="mx-auto w-full max-w-3xl px-3 pb-40 pt-6 sm:px-6 sm:pt-8">
+        <div role="log" aria-live="polite" aria-busy={pending} className="mx-auto w-full max-w-3xl px-3 pb-6 pt-6 sm:px-6 sm:pt-8">
           {messages.length === 0 ? (
             <div className="flex min-h-[50vh] flex-col items-center justify-center text-center">
               <div className="mb-4 grid size-11 place-items-center rounded-lg bg-white/[0.04] ring-1 ring-white/10">
@@ -687,16 +687,17 @@ export function Chat({ summary, messages, pending, busy = false, conversation, l
       </div>
 
       {/* Composer */}
-      <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-canvas via-canvas/90 to-transparent pb-3 pt-16 sm:pb-6">
-        <div className="pointer-events-auto mx-auto w-full max-w-3xl px-3 sm:px-6">
+      <div className="shrink-0 border-t border-white/5 bg-canvas pb-3 pt-2 sm:pb-6">
+        <div className="mx-auto w-full max-w-3xl px-3 sm:px-6">
           {context && context.files.length > 0 && (
-            <div className="mb-2 flex flex-wrap items-center gap-1.5 text-xs">
-              <span className="flex items-center gap-1.5 text-zinc-500"><ProjectBadge project={context.project} size="sm" />{t.projects.context}:</span>
+            <div role="region" aria-label={t.projects.context} tabIndex={0}
+              className="mb-2 flex items-center gap-1.5 overflow-x-auto overscroll-x-contain whitespace-nowrap pb-1 text-xs">
+              <span className="flex shrink-0 items-center gap-1.5 text-zinc-500"><ProjectBadge project={context.project} size="sm" />{t.projects.context}:</span>
               {context.files.map((w) => {
                 const inView = w.id === context.activeFile;
                 return (
                   <span key={w.id} title={inView ? t.projects.inViewHint : w.name}
-                    className={`inline-flex max-w-[16rem] items-center gap-1 rounded-md border px-2 py-0.5 ${inView ? "border-blue-400/40 bg-blue-500/10 text-blue-100" : "border-white/10 bg-white/[0.04] text-zinc-300"}`}>
+                    className={`inline-flex max-w-[16rem] shrink-0 items-center gap-1 rounded-md border px-2 py-0.5 ${inView ? "border-blue-400/40 bg-blue-500/10 text-blue-100" : "border-white/10 bg-white/[0.04] text-zinc-300"}`}>
                     <FileSpreadsheet className="size-3 shrink-0 text-emerald-300" />
                     <span className="truncate">{w.name}</span>
                     {inView && context.files.length > 1 && <span className="shrink-0 text-xs text-blue-300">· {t.projects.inView}</span>}
@@ -705,7 +706,7 @@ export function Chat({ summary, messages, pending, busy = false, conversation, l
               })}
               {knowledge?.set && (
                 <button onClick={knowledge.onOpen} title={t.knowledge.open}
-                  className="inline-flex items-center gap-1 rounded-md border border-blue-400/30 bg-blue-500/10 px-2 py-0.5 text-blue-100 hover:bg-blue-500/20">
+                  className="inline-flex shrink-0 items-center gap-1 rounded-md border border-blue-400/30 bg-blue-500/10 px-2 py-0.5 text-blue-100 hover:bg-blue-500/20">
                   <BookOpen className="size-3 shrink-0" />{knowledge.summary}
                 </button>
               )}
@@ -726,7 +727,7 @@ export function Chat({ summary, messages, pending, busy = false, conversation, l
                 }
               }}
               placeholder={summary ? (pname ? t.projects.placeholder(pname) : t.chat.placeholder) : t.chat.placeholderEmpty}
-              className="max-h-[180px] flex-1 resize-none bg-transparent py-2.5 text-[15px] text-zinc-100 outline-none placeholder:text-zinc-600 disabled:cursor-not-allowed"
+              className="max-h-[180px] min-w-0 flex-1 resize-none bg-transparent py-2.5 text-[15px] text-zinc-100 outline-none placeholder:text-zinc-600 disabled:cursor-not-allowed"
             />
             <button
               onClick={() => submit()}

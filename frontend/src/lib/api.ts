@@ -529,7 +529,7 @@ export const api = {
   summary: (id: string) => call<Summary>(`/api/workbooks/${id}/summary`),
   upload: (file: File, project?: string) => {
     const form = new FormData();
-    form.append("file", file);
+    form.append("file", file, file.name); // a folder selection can otherwise send the relative path
     form.append("last_modified", String(file.lastModified)); // recorded as the file's provenance
     if (project) form.append("project", project);
     return call<IngestResult>("/api/workbooks", { method: "POST", body: form });

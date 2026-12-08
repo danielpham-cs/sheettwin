@@ -211,11 +211,12 @@ function Shell() {
   }
 
   // After a multi-file upload: open the last file that parsed, and sum up how it went.
-  async function uploadedMany(results: IngestResult[], refused: number) {
+  async function uploadedMany(results: IngestResult[], refused: number, skipped?: number) {
     const ok = results.filter((r) => !r.failed);
-    await refresh(ok.at(-1)?.id ?? results.at(-1)?.id);
+    await refresh(skipped === undefined ? (ok.at(-1)?.id ?? results.at(-1)?.id) : undefined);
     const dup = results.filter((r) => r.duplicate).length;
-    setNotice({ text: t.upload.many(results.length - dup, dup, results.length - ok.length, refused) });
+    const summary = t.upload.many(results.length - dup, dup, results.length - ok.length, refused);
+    setNotice({ text: skipped === undefined ? summary : `${t.upload.cancelled(skipped)} ${summary}` });
   }
 
   async function remove(id: string) {
