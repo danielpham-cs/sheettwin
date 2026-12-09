@@ -41,6 +41,7 @@ from xml.sax.saxutils import escape
 from openpyxl.formula import Tokenizer
 from openpyxl.formula.tokenizer import Token
 
+from .explain import OMIT_DETAIL
 from .refs import Ref, num_to_col, parse_ref, quote_sheet
 from .store import table_bodies
 from .verify import NOT_UNDERSTOOD, split_id
@@ -577,6 +578,30 @@ def _own_row(book: Book, issue: dict) -> dict | None:
     return {"type": "own_row", "params": {"from": m["src"], "to": m["own"]}, "edits": {cell: _render(items)}}
 
 
+def _widen_range(book: Book, issue: dict) -> dict | None:
+    """A range_omits_adjacent fixed: the range widened over the values it left out (SUM(I9:I33) -> SUM(I8:I33)), keeping
+    its `$` anchors; the same range elsewhere in the formula (=SUM(B2:B5)/COUNT(B2:B5)) is widened with it."""
+    m = OMIT_DETAIL.match(issue.get("detail") or "")
+    cell = issue["cell"]
+    items = m and _tokens(book.formulas.get(cell, ""))
+    if not items:
+        return None
+    old, new = parse_ref(m["range"]), parse_ref(m["wider"])
+    host = book.cells[cell]["sheet"]
+    hit = False
+    for tok in items:
+        if tok.type != Token.OPERAND or tok.subtype != Token.RANGE:
+            continue
+        ref = book.ref(tok.value, host)
+        if ref is None or ref.sheet != host or (ref.r1, ref.c1, ref.r2, ref.c2) != (old.r1, old.c1, old.r2, old.c2):
+            continue
+        text = Ref(host, new.r1, new.c1, new.r2, new.c2, ref.ar1, ref.ac1, ref.ar2, ref.ac2).a1(host)
+        tok.value, hit = (f"{quote_sheet(host)}!{text}" if "!" in tok.value else text), True
+    if not hit:
+        return None
+    return {"type": "widen_range", "params": {"from": m["range"], "to": m["wider"]}, "edits": {cell: _render(items)}}
+
+
 EXACT = {"VLOOKUP": (4, "FALSE"), "HLOOKUP": (4, "FALSE"), "MATCH": (3, "0")}
 
 
@@ -619,6 +644,8 @@ def _recommend_one(book: Book, issue: dict, understood: dict[str, dict]) -> dict
             return _follow_column(book, cell)
         if kind == "row_mismatch":
             return _own_row(book, issue)
+        if kind == "range_omits_adjacent":
+            return _widen_range(book, issue)
         if kind == "hardcoded_constant":
             return _extract_constant(book, issue)
         if kind == "approximate_lookup":

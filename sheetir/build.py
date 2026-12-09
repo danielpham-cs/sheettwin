@@ -36,7 +36,7 @@ def number_text(v: float) -> str:
 
 SEVERITY = {
     "inconsistent_formula": "high", "hardcoded_in_formula_column": "high", "missing_formula": "medium",
-    "row_mismatch": "high",
+    "row_mismatch": "high", "range_omits_adjacent": "high",
     "broken_ref": "high", "external_link": "high", "unknown_sheet": "high", "parse_error": "high",
     "dynamic_ref": "medium", "volatile": "low", "unresolved_ref": "medium", "unresolved_name": "medium",
     "array_formula": "low", "data_table": "high", "cycle": "high",
@@ -334,6 +334,10 @@ def _build(src: Path, book: Path, notes: list[str], db_path: str | Path, table_s
     for ck, (src, own) in sorted(off_row.items()):
         issue("row_mismatch", f"reads {addr(*src)} from row {src[1]}; the other formulas of column "
               f"{num_to_col(ck[2])} read column {num_to_col(src[2])} on their own row ({addr(*own)} here)", ck)
+    short = _range_omissions(parsed, cells, keys, precedents, range_members, table_of)
+    for ck, (fn, ref, runs, wider) in sorted(short.items()):
+        issue("range_omits_adjacent", omission_detail(fn, ref, runs, wider), ck)
+    left_out = {n for _, _, runs, _ in short.values() for run in runs for n in run}
     # A formula that breaks its column is one problem, however many rules see it: the more specific one reports it.
     wrong_formula = set(off_row)
     for t in tables:
@@ -372,7 +376,8 @@ def _build(src: Path, book: Path, notes: list[str], db_path: str | Path, table_s
             issue("approximate_lookup", f"{rel.function} uses approximate match on text keys in {_range_id(rel.key)}; "
                   "unsorted keys give wrong answers, add an exact-match argument", rel.cell, g)
     for ck in _unused_inputs(cells, roles, referenced, table_of):
-        issue("orphan", f"constant {cells[ck].value!r} is not used by any formula", ck)
+        if ck not in left_out:  # the total that stops short of it says why nothing uses it
+            issue("orphan", f"constant {cells[ck].value!r} is not used by any formula", ck)
 
     waived = {(i["cell"], i["kind"], i["detail"]): i for i in ignored if i["kind"] not in NOT_UNDERSTOOD}
     ignored_rows = []
@@ -508,6 +513,161 @@ def _row_mismatches(parsed: dict[CellKey, ParsedFormula], cells) -> dict[CellKey
             if ck not in out and mine in cells and cells[mine].vtype != "text":
                 out[ck] = (src, mine)
     return out
+
+
+# Functions that take the cells of a plain range one by one: a value left out of the range is lost to the result.
+AGGREGATES = frozenset({"SUM", "AVERAGE", "MIN", "MAX", "COUNT", "PRODUCT", "SUBTOTAL"})
+
+
+def _range_omissions(parsed: dict[CellKey, ParsedFormula], cells, keys: dict[CellKey, str],
+                     precedents: dict[CellKey, set[CellKey]], range_members: dict[str, list[CellKey]],
+                     table_of: dict[CellKey, Table]) -> dict[CellKey, tuple[str, Ref, list[list[CellKey]], Ref]]:
+    """Totals that stop short of the values right next to their range: I34 = SUM(I9:I33) while I8 holds the formula of
+    I9:I31 (Excel's "formula omits adjacent cells"; the commonest kind of mistake documented in the Enron corpus).
+
+    Only what reads as the total of a block: a formula that is one call of SUM, AVERAGE, MIN, MAX, COUNT, PRODUCT or
+    SUBTOTAL (=-SUM(B12:B15)+SUM(B53:B55) picks its cells), over plain ranges of its own sheet in line with it: the
+    column it sits below or above, the row it ends or starts (a running total such as C5 = SUM($B$2:B5) is not in
+    line). Looked at: the values just past the range nearest the formula, between it and the total, and for a column
+    the values just before the range farthest from it; what precedes a row's range describes the row (its volume, its
+    price), and cells between two ranges of the call are skipped on purpose. A value there is left out when it is like
+    the values the ranges hold (the same formula as one of them, or a typed-in number among typed-in numbers) and
+      - it neither heads nor totals a table, nor is a year above numbers that are not years (2024 heading a column);
+      - the formula does not read it anyway (=SUM(B2:B5,B6));
+      - between the range and the total, no other formula deals with it: one that adds it to the total (Total = B7 + B6,
+        shipping kept out of the goods), one on the same line that uses it, or the total of another block along the
+        line (B10 = SUM(B5:B7) beside B9 = SUM(B2:B4)). A total over the whole line (AC18 = SUM(C18:AA18)) or across it
+        (a column's total, for a row) does not;
+      - before the far end, no formula reads it at all (the years before an average of the last three).
+    Such values are followed while they last: N12:V12 for W12 = SUM(C12:M12). Returns {formula cell: (function, range,
+    runs of values left out, the range widened over them)}."""
+    reads_of: dict[CellKey, list[tuple[CellKey, str, Ref | None]]] = defaultdict(list)  # value -> (formula, how, range)
+    for f, pf in parsed.items():
+        for ref, _ in pf.refs:
+            if ref.is_cell:
+                reads_of[(ref.sheet, ref.r1, ref.c1)].append((f, "cell", None))
+                continue
+            how = "col" if ref.c1 is not None and ref.c1 == ref.c2 else \
+                "row" if ref.r1 is not None and ref.r1 == ref.r2 else "area"
+            for m in range_members.get(ref.a1(), ()):
+                reads_of[m].append((f, how, ref))
+
+    def kind(ck: CellKey) -> str | None:
+        c = cells.get(ck)
+        if c is None:
+            return None
+        if c.formula is not None:
+            return keys.get(ck)
+        return "number" if c.vtype == "number" else None
+
+    def year(ck: CellKey) -> bool:
+        c = cells[ck]
+        return c.vtype == "number" and float(c.value).is_integer() and 1900 <= c.value <= 2100
+
+    def members(ref: Ref) -> list[CellKey]:
+        # G25:G25 is read as the cell G25, so it has no entry among the ranges
+        return [m for m in [(ref.sheet, ref.r1, ref.c1)] if m in cells] if ref.is_cell else \
+            range_members.get(ref.a1(), [])
+
+    def covers(a: Ref, b: Ref) -> bool:
+        return ((a.r1 is None or a.r1 <= b.r1) and (a.r2 is None or a.r2 >= b.r2)
+                and (a.c1 is None or a.c1 <= b.c1) and (a.c2 is None or a.c2 >= b.c2))
+
+    def dealt_with(n: CellKey, total: CellKey, ours: Ref, axis: str, between: bool) -> bool:
+        for f, how, rng in reads_of.get(n, ()):
+            if f == total:
+                continue
+            if not between or total in precedents[f]:
+                return True
+            if how == "cell":
+                if (f[2] == n[2]) if axis == "col" else (f[1] == n[1]):
+                    return True
+            elif how in (axis, "area") and not covers(rng, ours):
+                return True
+        return False
+
+    def walk(total: CellKey, ours: Ref, start: tuple[int, int], d: tuple[int, int], axis: str, like: set,
+             years: bool, between: bool) -> list[CellKey]:
+        """The values left out of `total`'s range `ours` from `start` on, in direction `d`."""
+        run, (r, c) = [], start
+        while r >= 1 and c >= 1:
+            n = (total[0], r, c)
+            if n == total or n in precedents[total] or kind(n) not in like or (year(n) and not years):
+                break
+            t = table_of.get(n)
+            if (t is not None and (r < t.row_start or r == t.total_row)) or dealt_with(n, total, ours, axis, between):
+                break
+            run.append(n)
+            r, c = r + d[0], c + d[1]
+        return run
+
+    out: dict[CellKey, tuple[str, Ref, list[list[CellKey]], Ref]] = {}
+    for ck, pf in parsed.items():
+        call = pf.calls[-1] if pf.calls else None  # the outermost call closes last
+        if call is None or call.function not in AGGREGATES:
+            continue
+        body = re.sub(r"\s+", "", cells[ck].formula).lstrip("=").lstrip("+").upper()
+        if body != f"{call.function}({','.join(a.text for a in call.args)})".upper():
+            continue
+        sheet, row, col = ck
+        lines: dict[str, list[Ref]] = defaultdict(list)
+        for arg in call.args:
+            if arg.tokens != 1 or len(arg.refs) != 1 or ":" not in arg.text:
+                continue
+            ref, via = arg.refs[0]
+            if via != "direct" or ref.sheet != sheet or None in (ref.r1, ref.c1, ref.r2, ref.c2):
+                continue
+            if ref.c1 == ref.c2 == col and not ref.r1 <= row <= ref.r2:
+                lines["col"].append(ref)
+            elif ref.r1 == ref.r2 == row and not ref.c1 <= col <= ref.c2:
+                lines["row"].append(ref)
+        for axis, refs in lines.items():
+            lo, hi = (lambda r: r.r1, lambda r: r.r2) if axis == "col" else (lambda r: r.c1, lambda r: r.c2)
+            at = row if axis == "col" else col
+            if all(hi(r) < at for r in refs):  # the total after its ranges: below them, or right of them
+                near_ref, far_ref, step = max(refs, key=hi), min(refs, key=lo), 1
+                near, far = hi(near_ref) + 1, lo(far_ref) - 1
+            elif all(lo(r) > at for r in refs):
+                near_ref, far_ref, step = min(refs, key=lo), max(refs, key=hi), -1
+                near, far = lo(near_ref) - 1, hi(far_ref) + 1
+            else:
+                continue
+            d = (step, 0) if axis == "col" else (0, step)
+            near, far = ((near, col), (far, col)) if axis == "col" else ((row, near), (row, far))
+            cells_in = [m for r in refs for m in members(r)]
+            like, years = {kind(m) for m in cells_in} - {None}, any(year(m) for m in cells_in)
+            near_run = walk(ck, near_ref, near, d, axis, like, years, between=True)
+            far_run = walk(ck, far_ref, far, (-d[0], -d[1]), axis, like, years, between=False) \
+                if axis == "col" else []
+            if far_ref is near_ref:
+                target, runs = near_ref, [x for x in (near_run, far_run) if x]
+            else:
+                target, runs = (near_ref, [near_run]) if near_run else (far_ref, [far_run] if far_run else [])
+            if not runs:
+                continue
+            runs = sorted(sorted(x) for x in runs)
+            gone = [n for x in runs for n in x]
+            wider = Ref(sheet, min([target.r1] + [n[1] for n in gone]), min([target.c1] + [n[2] for n in gone]),
+                        max([target.r2] + [n[1] for n in gone]), max([target.c2] + [n[2] for n in gone]),
+                        target.ar1, target.ac1, target.ar2, target.ac2)
+            out[ck] = (call.function, target, runs, wider)
+            break
+    return out
+
+
+def omission_detail(fn: str, ref: Ref, runs: list[list[CellKey]], wider: Ref) -> str:
+    """The issue detail of a range that leaves out values next to it, read back by sheetir.explain.OMIT_DETAIL:
+    SUM(I9:I33) leaves out I8, next to its range and like the cells it adds; I8:I33 would include it."""
+    def plain(r: Ref) -> str:
+        return f"{num_to_col(r.c1)}{r.r1}:{num_to_col(r.c2)}{r.r2}"
+
+    def span(run: list[CellKey]) -> str:
+        a, b = run[0], run[-1]
+        return f"{num_to_col(a[2])}{a[1]}" + ("" if a == b else f":{num_to_col(b[2])}{b[1]}")
+
+    n = sum(len(x) for x in runs)
+    return (f"{fn}({plain(ref)}) leaves out {' and '.join(span(x) for x in runs)}, next to its range and like the cells "
+            f"it adds; {plain(wider)} would include {'it' if n == 1 else 'them'}")
 
 
 def _unused_inputs(cells, roles: dict[CellKey, str], referenced: set[CellKey],

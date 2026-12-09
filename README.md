@@ -844,6 +844,7 @@ Note: `value`, `cached`, `template` and `domain` are stored as JSON text, so dat
 |---|---|---|
 | `inconsistent_formula` | high | A cell's formula differs from its column's pattern |
 | `hardcoded_in_formula_column` | high | A constant where the column otherwise computes a formula |
+| `range_omits_adjacent` | high | A total (`SUM`, `AVERAGE`, `MIN`, `MAX`, `COUNT`, `PRODUCT`, `SUBTOTAL`) whose range stops short of the values right next to it: `I34 = SUM(I9:I33)` while `I8` holds the same formula as `I9:I31`. See below |
 | `broken_ref` | high | Formula contains `#REF!` |
 | `external_link` | high | Reference to another workbook |
 | `unknown_sheet` | high | Reference to a sheet that does not exist |
@@ -858,6 +859,19 @@ Note: `value`, `cached`, `template` and `domain` are stored as JSON text, so dat
 | `unresolved_ref` / `unresolved_name` | medium | Structured reference or name that could not be resolved |
 | `array_formula` | medium | Array (CSE) formula |
 | `orphan` | low | Constant that no formula uses |
+
+**Totals that stop short** (`range_omits_adjacent`) are Excel's *formula omits adjacent cells*, without the false
+alarms that rule is known for. Only a formula that is one call of the function counts (`=-SUM(B12:B15)+SUM(B53:B55)`
+picks its cells), over ranges in line with it (a running total `=SUM($B$2:B5)` is not). A value next to the range is
+left out when it is like the values the range holds (the same formula as one of them, or a typed-in number among
+typed-in numbers), and is not a header, a year above other numbers, or a value another formula deals with: one that
+adds it to the total, or the total of the next block along the same line. Before a column's range, any formula reading
+the value excuses it; before a row's range nothing is looked at (a row's volume and price precede its days), nor are
+cells between two ranges of the call. The fix widens the range over the run of such values (`SUM(I8:I33)`).
+On the [Enron Errors Corpus](https://spreadsheets.sai.tugraz.at/?p=343) (36 documented errors in 29 workbooks) it finds
+7 of the 15 range errors at the documented cells; the earlier rules found 2. Over the corpus's 57 workbooks (faulty
+and corrected) it raises 43 issues, 38 of them at documented errors; on Damodaran's valuation models and the industry
+tables, none.
 
 ---
 
