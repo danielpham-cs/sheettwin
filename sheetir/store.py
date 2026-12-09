@@ -7,11 +7,12 @@ import sqlite3
 from pathlib import Path
 
 # Bumped when the tables below change; the web UI offers to re-parse databases built with an older one.
-IR_SCHEMA = 7  # 3: meta carries parse_status, verification and load_warnings; 4: ignored_issues;
+IR_SCHEMA = 8  # 3: meta carries parse_status, verification and load_warnings; 4: ignored_issues;
 # 5: tables.gap_rows, merges, filters (what the clean stage needs to cut tables without re-reading the file);
 # 6: the issues table means what it reports: no unused values in plain data, one issue per constant, row_mismatch,
 # cycles only for the cells in a loop (older results are re-parsed so their issue lists agree);
-# 7: styles, cell_styles, sheet_layout (the workbook's own formatting, for the Sheets view's Excel look)
+# 7: styles, cell_styles, sheet_layout (the workbook's own formatting, for the Sheets view's Excel look);
+# 8: range_omits_adjacent issues, and no unused-value issue for a value such a total leaves out (re-parsed likewise)
 
 SCHEMA = """
 CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT);
