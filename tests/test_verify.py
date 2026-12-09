@@ -23,3 +23,10 @@ def test_damaged_ir_is_caught(tmp_path):
     r = check({"file": str(make_quotation(tmp_path / "q.xlsx")), "tamper": True}, tmp_path)
     assert len(r["tampered"]) == 4
     assert not any(r["checks"][k]["pass"] for k in ("content", "rebuild", "references", "groups"))
+
+
+def test_rebuild_allows_last_digit_float_rounding():
+    from sheetir.verify import same_constant
+    assert same_constant(0.050166601892135954, 0.05016660189213595)  # Excel's 17 digits vs openpyxl's 16
+    assert not same_constant(0.0501666018921, 0.0501666018922)
+    assert same_constant(3, 3.0) and not same_constant(True, 1.0) and same_constant("a", "a")
