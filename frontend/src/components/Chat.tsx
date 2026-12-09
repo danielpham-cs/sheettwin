@@ -2,7 +2,7 @@
 
 import {
   AlertTriangle, ArrowUp, BookOpen, Bot, ChartLine, ChartPie, Check, ChevronRight, CircleCheck, Cloud, Copy, CornerDownRight, Crosshair, Database, FileSpreadsheet, FolderOutput, GitBranch, Grid3x3,
-  ListTree, Lock, MessageSquareText, Network, RotateCcw, Search, Settings2, Sparkles, SquarePen, Table2, User,
+  Lightbulb, ListTree, Lock, MessageSquareText, Network, RotateCcw, Search, Settings2, Sparkles, SquarePen, Table2, User,
 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -93,6 +93,45 @@ function Markdown({ text, onCell, nameOf }: { text: string; onCell: (id: string)
 }
 
 /** Who answered and what was checked: the model and its number check (with the query it ran), or a fallback notice. */
+/** Whether the project's instructions already name `term` (whole word, case ignored), as sheetir.web.memory.known. */
+function knownTerm(instructions: string, term: string) {
+  if (/[㐀-鿿]/.test(term)) return instructions.includes(term);
+  const esc = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?<![\\p{L}\\p{N}_])${esc}(?![\\p{L}\\p{N}_])`, "iu").test(instructions);
+}
+
+/** Terms the user defined in a question, offered to keep for the project; a kept one says so. */
+function MemoryOffers({ items, instructions, onSave }: {
+  items: { term: string; meaning: string }[]; instructions: string; onSave: (term: string, meaning: string) => Promise<void>;
+}) {
+  const { t } = useI18n();
+  const [busy, setBusy] = useState<string | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
+  return (
+    <div className="mt-2 flex flex-col gap-1.5">
+      {items.map(({ term, meaning }) => knownTerm(instructions, term) ? (
+        <p key={term} className="flex items-center gap-1.5 text-xs text-emerald-300/90">
+          <Lightbulb className="size-3.5" />{t.knowledge.remembered(term)}
+        </p>
+      ) : (
+        <div key={term} className="flex flex-wrap items-center gap-2 rounded-md border border-amber-400/25 bg-amber-500/[0.07] px-2.5 py-1.5 text-xs text-amber-100">
+          <Lightbulb className="size-3.5 shrink-0 text-amber-300" />
+          <span>{t.knowledge.rememberAsk(term, meaning)}</span>
+          <button disabled={busy === term}
+            onClick={async () => {
+              setBusy(term); setFailed(null);
+              try { await onSave(term, meaning); } catch { setFailed(term); } finally { setBusy(null); }
+            }}
+            className="rounded border border-amber-300/40 px-2 py-0.5 font-medium text-amber-200 transition hover:bg-amber-400/15 disabled:opacity-50">
+            {t.knowledge.rememberSave}
+          </button>
+          {failed === term && <span className="text-red-300">{t.knowledge.rememberFailed}</span>}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function ReplyMeta({ meta }: { meta: NonNullable<Message["meta"]> }) {
   const { t } = useI18n();
   if (meta.fallback) {
@@ -401,7 +440,9 @@ type Props = {
   context?: { project: Project; files: Workbook[]; activeFile: string | null };
   /** The project's instructions and documents for the AI: a summary ("Instructions · 2 docs"), whether any is set,
    * and how to open them. */
-  knowledge?: { summary: string; set: boolean; onOpen: () => void };
+  knowledge?: { summary: string; set: boolean; onOpen: () => void; instructions?: string;
+    /** Keep a term the user defined (a reply's `memory`) in the project's instructions. */
+    remember?: (term: string, meaning: string) => Promise<void> };
   onNavigate: (to: Exclude<Destination, "chat">) => void;
   onShowReport: () => void;
   /** Open a history record an answer made (an analysis S12, or a correction C13 to approve) in the twin view. */
@@ -690,6 +731,9 @@ export function Chat({ summary, messages, pending, busy = false, conversation, l
                               </button>
                             ))}
                           </p>
+                        )}
+                        {!!m.meta?.memory?.length && knowledge?.remember && (
+                          <MemoryOffers items={m.meta.memory} instructions={knowledge.instructions ?? ""} onSave={knowledge.remember} />
                         )}
                         {!!m.cells?.length && (
                           <div className="mt-4 flex flex-wrap gap-2 border-t border-white/5 pt-3">

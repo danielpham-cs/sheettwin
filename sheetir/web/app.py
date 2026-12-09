@@ -57,7 +57,7 @@ from ..understand import ask
 from ..verify import NOT_UNDERSTOOD
 from ..whatif import Engine, WhatIfError
 from ..catalog.project import ProjectCatalog
-from . import graph, knowledge, projects, provenance, users
+from . import graph, knowledge, memory, projects, provenance, users
 from .chats import ChatError, Chats
 from .basepath import BasePathMiddleware
 from .charts import charts
@@ -145,14 +145,22 @@ def _ingest(data: bytes, filename: str, file_modified: str | None = None) -> dic
     if not src.exists():
         src.write_bytes(data)
     db = folder / "ir.db"
+    tables_from = None
     if not seen:
         provenance.inherit_ignored(folder)
+        tables_from = provenance.inherit_user_tables(folder)
     reparse = not seen or provenance.db_meta(db).get("ir_schema") != str(IR_SCHEMA)
     base = {"id": wid, "name": rec["name"], "duplicate": seen, "first_uploaded": rec["first_uploaded"], "reparsed": reparse}
     if reparse:
         failed = _parse(folder, src)
+        if failed and tables_from:  # the carried-over tables do not fit this file: detect its tables instead
+            provenance.save_user_tables(folder, {})
+            tables_from = None
+            failed = _parse(folder, src)
         if failed:
             return {**base, "failed": True, "error": failed, "counts": None, "status": "failed"}
+    if tables_from:
+        base["learned"] = {"tables_from": tables_from}
     h = _catalog(wid)
     return {**base, "failed": False, "counts": _db_counts(db), "status": provenance.db_meta(db).get("parse_status", "unverified"),
             "catalog": h.stats if h else None}
@@ -712,8 +720,11 @@ def _check_tables(specs: list[TableSpec]) -> list[dict]:
 
 @app.get("/api/workbooks/{wid}/user-tables")
 def get_user_tables(wid: str):
-    """The tables the user defined, per sheet (sheets not listed use automatic detection)."""
-    return {"sheets": provenance.user_tables(_folder(wid))}
+    """The tables the user defined, per sheet (sheets not listed use automatic detection); `inherited_from` names the
+    version they were carried over from, when they were."""
+    folder = _folder(wid)
+    origin = provenance.tables_inherited_from(folder)
+    return {"sheets": provenance.user_tables(folder), **({"inherited_from": origin} if origin else {})}
 
 
 def _reparse_with(wid: str, sheets: dict) -> dict:
@@ -1101,6 +1112,11 @@ def _project_chat(pid: str, req: ProjectChatRequest, on_step=None,
         res["knowledge"] = used
     if asked != question:
         res["asked_as"] = asked
+    with _project_errors():
+        noted = projects.instructions(data_dir(), pid)
+    terms = [t for t in memory.find_terms(question) if not memory.known(noted, t["term"])]
+    if terms:  # offered to the user, who decides (POST /memory); nothing is stored yet
+        res["memory"] = terms
     return res
 
 
@@ -1161,6 +1177,26 @@ def project_knowledge(pid: str):
 def set_project_instructions(pid: str, req: Instructions):
     with _doc_errors():
         return {"instructions": projects.set_instructions(data_dir(), pid, req.instructions, knowledge.MAX_INSTRUCTIONS)}
+
+
+class MemoryItem(BaseModel):
+    term: str
+    meaning: str
+
+
+@app.post("/api/projects/{pid}/memory")
+def remember_term(pid: str, req: MemoryItem):
+    """Keep a term the user defined in chat (as offered in a reply's `memory`): added to the project's instructions,
+    under "Terms learned from chat", so every later question in the project is read with it."""
+    term, meaning = req.term.strip(), req.meaning.strip()
+    if not term or not meaning or len(term) > 40 or len(meaning) > 200:
+        raise HTTPException(400, "give a term (up to 40 characters) and its meaning (up to 200)")
+    with _doc_errors():
+        current = projects.instructions(data_dir(), pid)
+        text = memory.remember(current, term, meaning)
+        if text != current.strip():
+            text = projects.set_instructions(data_dir(), pid, text, knowledge.MAX_INSTRUCTIONS)
+    return {"instructions": text, "term": term, "meaning": meaning}
 
 
 @app.post("/api/projects/{pid}/docs")

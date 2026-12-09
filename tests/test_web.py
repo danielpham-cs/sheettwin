@@ -480,6 +480,29 @@ def test_unknown_sheet(client, wid):
     assert r.status_code == 404
 
 
+def test_the_next_version_keeps_the_users_tables(client, wid):
+    client.put(f"/api/workbooks/{wid}/user-tables/Inputs",
+               json={"tables": [{"range": "A3:B7", "header_rows": 0, "name": "Assumptions"}]})
+    v2 = client.post(f"/api/workbooks/{wid}/edits", json={"edits": {"Inputs!B9": ""}}).json()
+    assert not v2["failed"]
+    assert v2["learned"] == {"tables_from": wid}
+    assert _tables(client, v2["id"], "Inputs")[0]["source"] == "user"
+    got = client.get(f"/api/workbooks/{v2['id']}/user-tables").json()
+    assert got["sheets"]["Inputs"][0]["range"] == "A3:B7" and got["inherited_from"] == wid
+
+
+def test_inherited_tables_that_no_longer_fit_are_dropped(client, wid, tmp_path):
+    """A table kept from the last version that the new file cannot take (here, its sheet is gone) is dropped, and the
+    new version is parsed with automatic detection instead of failing."""
+    from sheetir.web import provenance
+    client.put(f"/api/workbooks/{wid}/user-tables/Inputs", json={"tables": [{"range": "A3:B7", "header_rows": 0}]})
+    sheets = provenance.user_tables(tmp_path / wid)
+    provenance.save_user_tables(tmp_path / wid, {**sheets, "Gone": [{"range": "A1:B5", "header_rows": 1}]})
+    v2 = client.post(f"/api/workbooks/{wid}/edits", json={"edits": {"Inputs!B9": ""}}).json()
+    assert not v2["failed"] and "learned" not in v2
+    assert client.get(f"/api/workbooks/{v2['id']}/user-tables").json() == {"sheets": {}}
+
+
 # ---- chat with a language model -------------------------------------------------------------------
 
 class _ScriptedLLM:

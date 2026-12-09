@@ -281,6 +281,8 @@ export type ChatReply = {
   workbook?: string;
   /** The project's documents the model was given with the question (`whole`: all of it, else relevant passages). */
   knowledge?: { id: string; name: string; whole: boolean }[];
+  /** Terms the user defined in the question ("GM means gross margin"), offered to keep for the project. */
+  memory?: { term: string; meaning: string }[];
   /** The history records the answer made (what-if analyses S12, proposed corrections C13). */
   records?: string[];
   /** A follow-up as SheetTwin read it, with what it refers to in the conversation written in. */
@@ -555,6 +557,9 @@ export const api = {
   setInstructions: (id: string, instructions: string) =>
     call<{ instructions: string }>(`/api/projects/${id}/instructions`,
       { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ instructions }) }),
+  /** Keep a term the user defined in chat: added to the project's instructions ("Terms learned from chat"). */
+  remember: (id: string, term: string, meaning: string) =>
+    call<{ instructions: string }>(`/api/projects/${id}/memory`, json({ term, meaning })),
   addDoc: (id: string, file: File) => {
     const form = new FormData();
     form.append("file", file);
