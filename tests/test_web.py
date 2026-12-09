@@ -102,6 +102,19 @@ def test_sheet_carries_tables_and_params(client, wid):
     assert {p["name"] for p in inputs["params"]} >= {"copper_price", "labor_rate"}
 
 
+def test_cell_names_say_what_cells_are_in_words(client, wid):
+    names = client.get(f"/api/workbooks/{wid}/cell-names",
+                       params={"ids": "Inputs!B3, Quote!F21,Quote!J22,Report!B3,Materials!C2,Nope!A1"}).json()
+    assert set(names) == {"Inputs!B3", "Quote!F21", "Quote!J22", "Report!B3", "Materials!C2"}  # unknown cells left out
+    pick = lambda c: tuple(names[c][k] for k in ("param", "header", "table", "row_label"))  # noqa: E731
+    assert pick("Inputs!B3") == ("Copper price (TWD/kg)", None, None, None)  # a parameter: its label
+    assert pick("Quote!F21") == (None, "Material cost", "quote", "Fan bracket")  # in a table: column and row
+    assert pick("Materials!C2") == (None, "Price factor", "materials", "CU")
+    assert pick("Report!B3") == (None, None, None, "Lowest margin")  # on its own: the text left of it
+    assert names["Quote!F21"]["semantic"] == 'quote["Fan bracket"].material_cost'
+    assert client.get(f"/api/workbooks/{wid}/cell-names", params={"ids": ""}).json() == {}
+
+
 def test_layout_for_minimaps(client, wid):
     lay = client.get(f"/api/workbooks/{wid}/layout").json()
     assert set(lay) == {"Inputs", "Materials", "Quote", "Report"}

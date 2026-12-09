@@ -23,6 +23,8 @@ History:
     POST /api/projects/{pid}/history/{ref}/reapply      {to}: the same changes on another version of the file
     GET  /api/projects/{pid}/history/{ref}/export       a copy of the workbook with the record's values typed in
     GET  /api/projects/{pid}/history/{ref}/diff         an approved correction: what changed between the two versions
+    GET  /api/projects/{pid}/versions/{wid}             one version: the records that made it, the diff from the one before
+    GET  /api/projects/{pid}/versions/{wid}/diff?against=<id>   any two versions of a file compared
 
 `parent` continues a recorded analysis: `changes` are then added to the parent's, and `reset` drops some of them.
 Who did what comes from the signed-in user (users.py); when users are not separated, from the `by` name the client
@@ -369,6 +371,27 @@ def version_info(pid: str, wid: str):
                 "first_uploaded": me["first_uploaded"], "last_uploaded": me["last_uploaded"], "uploads": me["uploads"],
                 "previous": {"id": prev["id"], "version": prev["version"]} if prev else None,
                 "made_by": made_by, "diff": diff, "no_diff": why}
+
+
+@router.get("/api/projects/{pid}/versions/{wid}/diff")
+def version_diff(pid: str, wid: str, against: str):
+    """Any two versions of a file compared (like `git diff A B`): the older one as `a`, the newer as `b`, whichever
+    order they are given in."""
+    with _errors():
+        if wid == against:
+            raise HTTPException(400, "compare two different versions")
+        web = _web()
+        entries = {e["id"]: e for e in provenance.catalog(web.data_dir())}
+        for x in (wid, against):
+            _workbook(pid, x)  # 404 unless it is a parsed workbook of the project
+        pair = [entries[wid], entries[against]]
+        if pair[0]["name"] != pair[1]["name"]:
+            raise HTTPException(400, "these are not versions of the same file")
+        for e in pair:
+            if e["status"] == "failed":
+                raise HTTPException(409, f"v{e['version']} could not be parsed")
+        old, new = sorted(pair, key=lambda e: e["version"])
+        return _version_diff(old["id"], new["id"])
 
 
 def record_edit(wid: str, new_id: str, duplicate: bool, edits: dict, via: str, by: str | None) -> None:

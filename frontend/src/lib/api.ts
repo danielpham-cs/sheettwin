@@ -216,6 +216,13 @@ export type CellDetail = {
   dependents: { cell_id: string; semantic: string | null }[];
 };
 
+/** What a cell is, in words (GET /api/workbooks/{id}/cell-names): a parameter's label, or its column's header and the
+ * text naming its row, or the text left of it; with its semantic name, role and value. */
+export type CellName = {
+  param: string | null; header: string | null; table: string | null; row_label: string | null;
+  semantic: string | null; role: string | null; value: unknown;
+};
+
 export type SqlResult = { columns: string[]; rows: unknown[][]; truncated: boolean };
 
 export type ExportFile = { name: string; label: string; format: string; size: number; source: boolean };
@@ -592,6 +599,8 @@ export const api = {
   charts: (id: string) => call<ChartData>(`/api/workbooks/${id}/charts`),
   exports: (id: string, lang?: string) => call<ExportFile[]>(`/api/workbooks/${id}/exports${lang ? `?lang=${lang}` : ""}`),
   sheet: (id: string, name: string) => call<SheetData>(`/api/workbooks/${id}/sheet?name=${encodeURIComponent(name)}`),
+  cellNames: (id: string, cells: string[]) =>
+    call<Record<string, CellName>>(`/api/workbooks/${id}/cell-names?ids=${encodeURIComponent(cells.join(","))}`),
   cell: (id: string, cell: string) => call<CellDetail>(`/api/workbooks/${id}/cell?id=${encodeURIComponent(cell)}`),
   sql: (id: string, query: string) => call<SqlResult>(`/api/workbooks/${id}/sql`, json({ query })),
   fixes: (id: string) => call<FixSuggestions>(`/api/workbooks/${id}/fixes`),
@@ -643,6 +652,8 @@ export const api = {
       `/api/projects/${pid}/history/${ref}/reapply`, json({ to, force, by })),
   /** An approved correction: the cells it changed and the results that differ between the two versions. */
   correctionDiff: (pid: string, ref: string) => call<CompareResult>(`/api/projects/${pid}/history/${ref}/diff`),
+  versionDiff: (pid: string, wid: string, against: string) =>
+    call<CompareResult>(`/api/projects/${pid}/versions/${wid}/diff?against=${encodeURIComponent(against)}`),
   versionInfo: (pid: string, wid: string) => call<VersionInfo>(`/api/projects/${pid}/versions/${wid}`),
   recordExportUrl: (pid: string, ref: string) => `${BASE}/api/projects/${pid}/history/${ref}/export`,
   propose: (pid: string, body: { workbook: string; edits?: Record<string, string>; from_scenario?: string; reason: string; by?: string }) =>

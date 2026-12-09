@@ -175,8 +175,9 @@ export function Sidebar({ knowledge, workbooks, activeId, panel, view, onView, o
         </div>
       </nav>
 
-      {/* Workbook list */}
-      <aside className={`${view === "graph" || view === "sheets" ? "md:hidden" : "md:flex"} hidden w-72 flex-col border-r border-white/5 bg-white/[0.02]`}>
+      {/* Project, files and chats: only beside the chat. The other views are about one file and name it in their own
+          bar at the top (project › file, with a switcher), so the column would only take room from them. */}
+      <aside className={`${view === "chat" ? "md:flex" : "md:hidden"} hidden w-72 flex-col border-r border-white/5 bg-white/[0.02]`}>
         <div className="border-b border-white/5 px-3 pb-3 pt-4">
           <ProjectSwitcher {...pc} />
           <button onClick={knowledge.onOpen} title={t.knowledge.open}
@@ -225,7 +226,7 @@ export function Sidebar({ knowledge, workbooks, activeId, panel, view, onView, o
           ) : (
             <li className="mx-1 mt-1 rounded-lg border border-dashed border-white/15 px-4 py-6 text-center">
               <p className="text-sm text-zinc-400">{t.projects.noFiles}</p>
-              <button onClick={onNewData} className="mt-3 inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-500">
+              <button onClick={onNewData} className="mt-3 inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-3 py-1.5 text-xs font-medium text-snow hover:bg-blue-500">
                 <Plus className="size-3.5" />{t.projects.addFiles}
               </button>
             </li>
@@ -330,7 +331,7 @@ function RemoveConfirm({ workbook: w, single, onCancel, onConfirm }: {
       <p className="mt-1 leading-relaxed text-zinc-400">{s.removeBody}</p>
       <div className="mt-2.5 flex justify-end gap-2">
         <button autoFocus onClick={onCancel} className="rounded-md px-2.5 py-1 text-zinc-300 hover:bg-white/10">{s.cancel}</button>
-        <button onClick={onConfirm} className="rounded-md bg-rose-600 px-2.5 py-1 font-medium text-white hover:bg-rose-500">{s.removeButton}</button>
+        <button onClick={onConfirm} className="rounded-md bg-rose-600 px-2.5 py-1 font-medium text-snow hover:bg-rose-500">{s.removeButton}</button>
       </div>
     </div>
   );

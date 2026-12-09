@@ -787,6 +787,56 @@ def cell(wid: str, id: str, depth: int = 6):
     }
 
 
+MAX_CELL_NAMES = 200
+
+
+@app.get("/api/workbooks/{wid}/cell-names")
+def cell_names(wid: str, ids: str):
+    """What some cells are, in words, for showing a cell id with a name a person recognises (chat answers name cells
+    by id). `ids`: comma-separated cell ids, at most 200. For each one found: its parameter label (an input that was
+    recognised as one), the header of its column and the table's name (a cell in a table), a text cell that names
+    its row (the row's key, or the first text cell of the row in the table, or else the text just left of the cell),
+    its semantic name, role and value."""
+    want = [x.strip() for x in ids.split(",") if x.strip()][:MAX_CELL_NAMES]
+    if not want:
+        return {}
+    con = _connect(wid)
+    marks = ",".join("?" * len(want))
+    rows = _rows(con, f"""
+        SELECT c.cell_id, c.sheet, c.row, c.col, c.role, c.value, c.semantic, c.table_id,
+               p.label AS param, f.header, t.name AS table_name, t.key_col, t.col_start, t.col_end
+        FROM cells c
+        LEFT JOIN params p ON p.cell_id = c.cell_id
+        LEFT JOIN tables t ON t.table_id = c.table_id
+        LEFT JOIN fields f ON f.table_id = c.table_id AND f.col = c.col
+        WHERE c.cell_id IN ({marks})""", *want)
+
+    def text_at(sheet, row, col):
+        r = _rows(con, "SELECT value FROM cells WHERE sheet = ? AND row = ? AND col = ? AND vtype = 'text'", sheet, row, col)
+        return _loads(r[0]["value"]) if r else None
+
+    out = {}
+    for r in rows:
+        row_label = None
+        if r["table_id"] is not None:
+            if r["key_col"] is not None and r["key_col"] != r["col"]:
+                row_label = text_at(r["sheet"], r["row"], r["key_col"])
+            if row_label is None:
+                first = _rows(con, "SELECT value FROM cells WHERE sheet = ? AND row = ? AND col BETWEEN ? AND ? "
+                                   "AND col != ? AND vtype = 'text' ORDER BY col LIMIT 1",
+                              r["sheet"], r["row"], r["col_start"], r["col_end"], r["col"])
+                row_label = _loads(first[0]["value"]) if first else None
+        elif not r["param"]:
+            left = _rows(con, "SELECT value FROM cells WHERE sheet = ? AND row = ? AND col < ? AND vtype = 'text' "
+                              "ORDER BY col DESC LIMIT 1", r["sheet"], r["row"], r["col"])
+            row_label = _loads(left[0]["value"]) if left else None
+        out[r["cell_id"]] = {
+            "param": r["param"], "header": r["header"], "table": r["table_name"], "row_label": row_label,
+            "semantic": r["semantic"], "role": r["role"], "value": _loads(r["value"]),
+        }
+    return out
+
+
 @app.get("/api/workbooks/{wid}/issues")
 def issues(wid: str):
     con = _connect(wid)

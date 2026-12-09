@@ -5,14 +5,15 @@ import {
   ListTree, Lock, MessageSquareText, Network, RotateCcw, Search, Settings2, Sparkles, SquarePen, Table2, User,
 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
   Bar, BarChart, CartesianGrid, Cell, Legend, Line, LineChart, Pie, PieChart, ResponsiveContainer, Scatter, ScatterChart,
   Tooltip, XAxis, YAxis,
 } from "recharts";
-import type { AgentChart, AgentStep, ChatMessage, LlmStatus, Project, Provenance, Summary, Workbook } from "@/lib/api";
+import { api, type AgentChart, type AgentStep, type ChatMessage, type LlmStatus, type Project, type Provenance, type Summary, type Workbook } from "@/lib/api";
+import { cellTitle, humanizeProse, niceLabel, wordsFor } from "@/lib/labels";
 import type { ChatControls } from "@/components/ChatList";
 import { ProjectBadge, projectName } from "@/components/ProjectMenu";
 import { StatusBadge } from "@/components/ParseStatus";
@@ -32,6 +33,9 @@ function firstCell(p: Provenance) {
 export type Message = ChatMessage;
 
 const CELL_RE = /^(?:'[^']+'|[A-Za-z_][\w.]*)![A-Z]{1,3}\d+$/;
+/** Cell ids an answer names in `code`. */
+const CELL_IN_TEXT = /`((?:'[^']+'|[A-Za-z_][\w.]*)![A-Z]{1,3}\d+)`/g;
+const cellsIn = (text: string) => [...text.matchAll(CELL_IN_TEXT)].map((m) => m[1]);
 
 const SUGGESTION_ICONS = [ListTree, AlertTriangle, Settings2, Table2];
 
@@ -47,8 +51,12 @@ const FEATURES = [
 
 export type Destination = (typeof FEATURES)[number]["key"];
 
-function Markdown({ text, onCell }: { text: string; onCell: (id: string) => void }) {
+/** An answer's text. A cell id in `code` is a button that traces the cell, with the cell's name beside it; a name
+ * written as a program would (`southeast_sabine`, `sonat_2`, a data field such as likely_mistakes_total) is said in
+ * words, the original kept in its tooltip. */
+function Markdown({ text, onCell, nameOf }: { text: string; onCell: (id: string) => void; nameOf?: (cell: string) => string | null }) {
   const { t } = useI18n();
+  const terms = t.chat.terms;
   return (
     <div className="md">
       <ReactMarkdown
@@ -57,22 +65,28 @@ function Markdown({ text, onCell }: { text: string; onCell: (id: string) => void
           table: ({ children }) => <div className="table-wrap"><table>{children}</table></div>,
           code: ({ children }) => {
             const s = String(children);
-            return CELL_RE.test(s) ? (
-              <code
-                role="button"
-                title={t.chat.traceCell}
-                onClick={() => onCell(s)}
-                className="cursor-pointer transition hover:!bg-blue-500/30 hover:!text-white"
-              >
-                {s}
-              </code>
-            ) : (
-              <code>{children}</code>
-            );
+            if (CELL_RE.test(s)) {
+              const name = nameOf?.(s);
+              return (
+                <>
+                  <code
+                    role="button"
+                    title={name ? `${name} · ${t.chat.traceCell}` : t.chat.traceCell}
+                    onClick={() => onCell(s)}
+                    className="cursor-pointer transition hover:!bg-blue-500/30 hover:!text-white"
+                  >
+                    {s}
+                  </code>
+                  {name && <span className="ml-1 text-[0.9em] text-zinc-500">{name}</span>}
+                </>
+              );
+            }
+            const words = !/\s|^=/.test(s) && (terms[s] || niceLabel(s) !== s) ? wordsFor(s, terms) : null;
+            return words ? <span title={s} className="font-medium">{words}</span> : <code>{children}</code>;
           },
         }}
       >
-        {text}
+        {humanizeProse(text, terms)}
       </ReactMarkdown>
     </div>
   );
@@ -412,6 +426,41 @@ export function Chat({ summary, messages, pending, busy = false, conversation, l
     el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
   }, [draft]);
 
+  // Cell names for the answers' cell ids, looked up once per workbook and cell.
+  const [names, setNames] = useState<Record<string, string | null>>({});
+  const asked = useRef(new Set<string>());
+  const fileOf = (m: Message) => m.workbook ?? context?.activeFile ?? context?.files[0]?.id;
+  const wanted = useMemo(() => {
+    const by = new Map<string, Set<string>>();
+    for (const m of messages) {
+      const wid = m.role === "assistant" ? m.workbook ?? context?.activeFile ?? context?.files[0]?.id : undefined;
+      if (!wid) continue;
+      for (const c of [...(m.cells ?? []), ...cellsIn(m.content)]) {
+        if (!by.has(wid)) by.set(wid, new Set());
+        by.get(wid)!.add(c);
+      }
+    }
+    return by;
+  }, [messages, context?.activeFile, context?.files]);
+  useEffect(() => {
+    for (const [wid, cells] of wanted) {
+      const missing = [...cells].filter((c) => !asked.current.has(`${wid}|${c}`));
+      if (!missing.length) continue;
+      missing.forEach((c) => asked.current.add(`${wid}|${c}`));
+      api.cellNames(wid, missing).then((found) => {
+        setNames((prev) => {
+          const next = { ...prev };
+          for (const c of missing) next[`${wid}|${c}`] = cellTitle(found[c]);
+          return next;
+        });
+      }, () => { /* names are a nicety: without them the ids still show */ });
+    }
+  }, [wanted]);
+  const nameOf = (m: Message) => (cell: string) => {
+    const wid = fileOf(m);
+    return wid ? names[`${wid}|${cell}`] ?? null : null;
+  };
+
   const disabled = !summary || pending || busy;
   const pname = context ? projectName(context.project, t) : null;
   function submit(text = draft) {
@@ -611,7 +660,7 @@ export function Chat({ summary, messages, pending, busy = false, conversation, l
                           </p>
                         )}
                         {m.meta?.fallback && <ReplyMeta meta={m.meta} />}
-                        <Markdown text={m.content} onCell={(id) => submit(id)} />
+                        <Markdown text={m.content} onCell={(id) => submit(id)} nameOf={nameOf(m)} />
                         {m.meta?.source === "llm" && <ReplyMeta meta={m.meta} />}
                         {m.meta?.source === "agent" && <AgentMeta meta={m.meta} onOpenSource={onOpenSource} />}
                         {!!m.meta?.records?.length && (
@@ -650,7 +699,7 @@ export function Chat({ summary, messages, pending, busy = false, conversation, l
                                 onClick={() => onShowGraph(c, m.workbook)}
                                 className="flex items-center gap-1.5 rounded-lg border border-blue-400/20 bg-blue-500/10 px-2.5 py-1 text-xs text-blue-200 transition hover:bg-blue-500/20"
                               >
-                                <Network className="size-3.5" />{t.chat.showInGraph(c)}
+                                <Network className="size-3.5" />{t.chat.showInGraph(c, nameOf(m)(c) ?? undefined)}
                               </button>
                             ))}
                           </div>
@@ -733,7 +782,7 @@ export function Chat({ summary, messages, pending, busy = false, conversation, l
               onClick={() => submit()}
               disabled={disabled || !draft.trim()}
               aria-label={t.chat.send}
-              className="grid size-9 shrink-0 place-items-center rounded-lg bg-blue-600 sm:size-10 text-snow shadow-lg transition enabled:hover:bg-blue-500 disabled:from-zinc-700 disabled:to-zinc-700 disabled:text-zinc-500 disabled:shadow-none"
+              className="grid size-9 shrink-0 place-items-center rounded-lg bg-blue-600 sm:size-10 text-snow shadow-lg transition enabled:hover:bg-blue-500 disabled:cursor-not-allowed disabled:opacity-45 disabled:shadow-none"
             >
               <ArrowUp className="size-5" />
             </button>

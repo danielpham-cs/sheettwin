@@ -221,7 +221,7 @@ export function UploadDialog({ open, project, onClose, onDone, onDoneMany }: Pro
             )}
 
             {finished ? (
-              <button onClick={close} className="mt-4 w-full rounded-md bg-blue-600 py-2.5 text-sm font-medium text-white hover:bg-blue-500">
+              <button onClick={close} className="mt-4 w-full rounded-md bg-blue-600 py-2.5 text-sm font-medium text-snow hover:bg-blue-500">
                 {t.upload.done}
               </button>
             ) : !busy && (

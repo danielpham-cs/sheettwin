@@ -113,7 +113,7 @@ function InstructionsEditor({ projectId, saved, limit, onSaved }: { projectId: s
         <span className="ml-auto" />
         {dirty && <button onClick={() => { setDraft(saved); setState("idle"); }} className="rounded-md px-2.5 py-1 text-zinc-300 hover:bg-white/10">{s.discard}</button>}
         <button onClick={save} disabled={!dirty || busy}
-          className="flex items-center gap-1.5 rounded-md bg-blue-600 px-3 py-1 font-medium text-white hover:bg-blue-500 disabled:opacity-40">
+          className="flex items-center gap-1.5 rounded-md bg-blue-600 px-3 py-1 font-medium text-snow hover:bg-blue-500 disabled:opacity-40">
           {busy && <Loader2 className="size-3.5 animate-spin" />}{s.save}
         </button>
       </div>
@@ -217,7 +217,7 @@ function DocRow({ projectId, doc: d, onChanged }: { projectId: string; doc: Know
           <span className="flex-1 text-zinc-200">{s.removeConfirm}</span>
           <button autoFocus onClick={() => setConfirming(false)} className="rounded-md px-2 py-0.5 text-zinc-300 hover:bg-white/10">{t.sidebar.cancel}</button>
           <button onClick={async () => { await api.removeDoc(projectId, d.id); await onChanged(); }}
-            className="rounded-md bg-rose-600 px-2 py-0.5 font-medium text-white hover:bg-rose-500">{t.sidebar.removeButton}</button>
+            className="rounded-md bg-rose-600 px-2 py-0.5 font-medium text-snow hover:bg-rose-500">{t.sidebar.removeButton}</button>
         </div>
       )}
       {showing && preview !== null && (

@@ -279,6 +279,14 @@ def test_api_issues_page_edit_is_recorded_and_versions_explain_themselves(api):
     assert first["made_by"] == [] and first["diff"] is None and first["no_diff"] == "first"
     assert client.get(f"{base}/versions/nope").status_code == 404
 
+    # any two versions, either order: the older is a
+    for x, y in ((v2, wid), (wid, v2)):
+        d = client.get(f"{base}/versions/{x}/diff", params={"against": y}).json()
+        assert (d["a"]["workbook"], d["b"]["workbook"], d["a"]["ref"], d["b"]["ref"]) == (wid, v2, "v1", "v2")
+        assert d["inputs"][0] == {"cell": "Inputs!B1", "label": "Rate", "a": "2", "b": "4", "delta": 2.0}
+    assert client.get(f"{base}/versions/{wid}/diff", params={"against": wid}).status_code == 400
+    assert client.get(f"{base}/versions/{wid}/diff", params={"against": "nope"}).status_code == 404
+
 
 def test_api_scenario_reapplied_on_a_new_version(api):
     client, wid = api
