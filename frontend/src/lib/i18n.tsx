@@ -83,6 +83,10 @@ const zh = {
     summary: (hasInstructions: boolean, docs: number) =>
       [hasInstructions ? "指示" : "", docs ? `${docs} 份文件` : ""].filter(Boolean).join(" · ") || "尚未設定",
     used: "參考了專案文件：",
+    rememberAsk: (term: string, meaning: string) => `要在這個專案記住「${term}」＝${meaning} 嗎？`,
+    rememberSave: "記住",
+    remembered: (term: string) => `已記住「${term}」，之後的提問都會用到`,
+    rememberFailed: "沒能記住，請稍後再試",
     excerpt: "節錄",
     errors: {
       unsupported_type: "不支援這種檔案，請加入 .md、.txt、.docx 或 .pdf",
@@ -872,6 +876,10 @@ const en: typeof zh = {
     summary: (hasInstructions: boolean, docs: number) =>
       [hasInstructions ? "Instructions" : "", docs ? `${docs} doc${docs === 1 ? "" : "s"}` : ""].filter(Boolean).join(" · ") || "Not set",
     used: "Used project documents:",
+    rememberAsk: (term: string, meaning: string) => `Remember for this project: ${term} = ${meaning}?`,
+    rememberSave: "Remember",
+    remembered: (term: string) => `Remembered ${term}: later questions will use it`,
+    rememberFailed: "Could not remember it, try again later",
     excerpt: "excerpts",
     errors: {
       unsupported_type: "Not supported: add .md, .txt, .docx or .pdf",

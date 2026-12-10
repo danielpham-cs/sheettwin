@@ -159,6 +159,12 @@ function Shell() {
     summary: t.knowledge.summary(!!knowledgeData?.instructions, knowledgeData?.docs.length ?? 0),
     set: !!knowledgeData && (!!knowledgeData.instructions || knowledgeData.docs.length > 0),
     onOpen: () => setKnowledgeOpen(true),
+    instructions: knowledgeData?.instructions ?? "",
+    remember: async (term: string, meaning: string) => {
+      if (!pid) return;
+      const { instructions } = await api.remember(pid, term, meaning);
+      setFetchedKnowledge((k) => (k && k.pid === pid ? { pid, data: { ...k.data, instructions } } : k));
+    },
   };
   // The files the project's AI answers from: the latest version of each (the list is most recently uploaded first).
   const latestFiles = useMemo(() => {

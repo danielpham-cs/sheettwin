@@ -284,7 +284,7 @@ its database (never the original file).
 |---|---|---|
 | `GET` | `/api/workbooks` | Every result with its source record (name, aliases, SHA-256, size, file modified, first/last upload, upload count), how it was parsed, and its version among results of the same file name; most recently uploaded first |
 | `POST` | `/api/workbooks` | Upload (`multipart/form-data`: `file`, optional `last_modified` in ms) and parse. Returns `duplicate: true` when the same bytes were uploaded before (the result is reused, re-parsed only if its IR schema is outdated) |
-| `GET` | `/api/workbooks/{id}/user-tables` | The user's table corrections, per sheet |
+| `GET` | `/api/workbooks/{id}/user-tables` | The user's table corrections, per sheet; `inherited_from` names the version they were carried over from |
 | `PUT` | `/api/workbooks/{id}/user-tables/{sheet}` | `{"tables": [{"range", "header_rows", "total", "name"?}]}`: use these tables on the sheet, re-parse and verify. Refused with `bad_range`, `too_small` or `overlap` |
 | `DELETE` | `/api/workbooks/{id}/user-tables/{sheet}` | Back to automatic detection on the sheet, re-parse |
 | `GET` | `/api/workbooks/{id}/diff?against=` | Cells added, removed or changed from another result (e.g. the previous version) to this one |
@@ -386,6 +386,15 @@ The failures before were replies in English to Chinese questions (4) and a wrong
 come from the synthetic sample only, not from real-world workbooks.
 
 ---
+
+### Terms learned from chat
+
+A project's chat notices terms the user defines in a question (*GM means gross margin*, *GM là gross margin*,
+*GM 是指毛利率*; `sheetir/web/memory.py`) and offers to remember them (`memory` in the reply). Only the user's
+confirmation (`POST /api/projects/{pid}/memory` with `{term, meaning}`) keeps one: it is added to the project's
+instructions under *Terms learned from chat*, which every later question in the project is given. Detection is by rules,
+so it adds no model call, and it is strict: a plain *is* / *là* / *是* only counts after an acronym, questions never
+count, and a meaning must contain a word (*VAT là 5%* is a value). A term the instructions already name is not offered.
 
 ## Ask about the data (query agent)
 
@@ -1057,7 +1066,10 @@ Table detection is a guess, so the user can correct it. In the web UI's sheet st
 grid into an editor: drag across cells to select a range, add it as a table, set its header row count and whether its
 last row is a total, rename or remove tables, and save. Saving re-parses and re-verifies the workbook; that sheet then
 uses exactly the user's tables (`source = "user"`, shown as *Edited*) on every later parse, while other sheets keep
-automatic detection. *Back to automatic detection* drops the correction.
+automatic detection. *Back to automatic detection* drops the correction. A new version of the same file (same file name)
+starts with the corrections of the latest version that has some, so they are not drawn again (the upload's reply says
+`learned: {"tables_from": id}`); when they no longer fit the new file (a sheet is gone), it is parsed with automatic
+detection instead.
 
 Corrections are stored per result in `data/<id>/overrides.json` (`{"sheets": {"Sheet": [{"range": "A5:M40",
 "header_rows": 1, "total": false, "name": "…"}]}}`) and recorded in `meta.user_tables`. The API validates them (a real
