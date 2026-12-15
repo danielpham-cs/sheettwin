@@ -88,16 +88,28 @@ def _docx(data: bytes) -> str:
     return "\n".join(lines)
 
 
-def _pdf(data: bytes) -> str:
-    from pypdf import PdfReader
-    from pypdf.errors import PdfReadError
+def pdf_pages(data: bytes) -> list[str]:
+    """The text of each page, read with PDFium (pypdf splits words that are kerned apart: "T able 5", "P art 1")."""
+    import pypdfium2 as pdfium
 
     try:
-        reader = PdfReader(io.BytesIO(data))
-        pages = [(page.extract_text() or "").strip() for page in reader.pages]
-    except (PdfReadError, ValueError, KeyError) as e:
+        pdf = pdfium.PdfDocument(data)
+    except pdfium.PdfiumError as e:
         raise DocError(400, "unreadable", "this PDF cannot be read") from e
-    return "\n\n".join(f"[page {i}]\n{t}" for i, t in enumerate(pages, start=1) if t)
+    try:
+        pages = []
+        for i in range(len(pdf)):
+            page = pdf[i]
+            text = page.get_textpage().get_text_range()
+            pages.append(text.replace("\r\n", "\n").replace("\r", "\n").strip())
+            page.close()
+        return pages
+    finally:
+        pdf.close()
+
+
+def _pdf(data: bytes) -> str:
+    return "\n\n".join(f"[page {i}]\n{t}" for i, t in enumerate(pdf_pages(data), start=1) if t)
 
 
 def extract(name: str, data: bytes) -> str:
@@ -160,6 +172,24 @@ def remove(data: Path, pid: str, doc_id: str) -> None:
 
 def text(data: Path, pid: str, doc_id: str) -> str:
     return (_doc_dir(data, pid, doc_id) / "text.txt").read_text(encoding="utf-8")
+
+
+def file(data: Path, pid: str, doc_id: str) -> tuple[Path, dict]:
+    """The document as it was added, and its meta.json."""
+    d = _doc_dir(data, pid, doc_id)
+    meta = json.loads((d / "meta.json").read_text(encoding="utf-8"))
+    p = d / meta["name"]
+    if not p.exists():
+        raise DocError(404, "not_found", "the document's file is missing")
+    return p, meta
+
+
+def pages(data: Path, pid: str, doc_id: str) -> list[str]:
+    """A document's text page by page: a PDF's pages, anything else as one page."""
+    p, _ = file(data, pid, doc_id)
+    if p.suffix.lower() == ".pdf":
+        return pdf_pages(p.read_bytes())
+    return [text(data, pid, doc_id)]
 
 
 # ---- context for the prompts -----------------------------------------------------------------------------------------

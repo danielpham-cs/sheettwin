@@ -40,12 +40,13 @@ from pydantic import BaseModel
 
 from .. import __version__, explain, fixes
 from .. import dataset as datasets
+from .. import dictionary
 from ..dataset import DatasetError
 from ..agent.loop import answer as agent_answer
 from ..agent.tools import jsonable
 from ..agent.whatif_tools import WhatIfTools
 from ..build import build_ir
-from ..catalog.store import CatalogHandle, build_catalog
+from ..catalog.store import CATALOG_FILE, CatalogHandle, build_catalog
 from ..config import is_local_url
 from ..history import History
 from ..issue_view import GridBuilder, twin_values
@@ -333,6 +334,87 @@ def finish_dataset(upload: str, req: DatasetFinish):
     with _dataset_errors():
         res = datasets.finish(data_dir(), stage, req.name.strip() or "dataset")
     return _in_project({**res, "kind": "dataset", "failed": False, "status": "dataset", "counts": None}, req.project)
+
+
+class DictionaryRequest(BaseModel):
+    project: str
+    doc: str | None = None  # the project document to read; by default the one that names the most columns
+
+
+class DictionaryEntry(BaseModel):
+    index: int
+    label: str
+    unit: str | None = None
+    definition: str = ""
+    page: int | None = None
+
+
+class DictionaryApply(BaseModel):
+    entries: list[DictionaryEntry]
+    source: str | None = None  # the document they come from, for citations: "NIST.AMS.100-69.pdf"
+
+
+def _dataset_folder(wid: str) -> Path:
+    folder = _folder(wid)
+    if not datasets.is_dataset(folder):
+        raise HTTPException(409, {"kind": "not_a_dataset", "message": "only a dataset has a column dictionary"})
+    return folder
+
+
+@app.get("/api/workbooks/{wid}/dictionary")
+def get_dictionary(wid: str):
+    return dictionary.current(_dataset_folder(wid))
+
+
+@app.post("/api/workbooks/{wid}/dictionary/suggest")
+def suggest_dictionary(wid: str, req: DictionaryRequest):
+    """Read the columns' names, units and definitions from the project's documents, for the user to check before
+    /dictionary applies them: the rules first; the language model when they leave columns out and one is set."""
+    folder = _dataset_folder(wid)
+    ncol = json.loads((folder / CATALOG_FILE).read_text(encoding="utf-8"))["stats"]["columns"]
+    with _doc_errors():
+        docs = [m for m in knowledge.listing(data_dir(), req.project) if not req.doc or m["id"] == req.doc]
+        if not docs:
+            raise HTTPException(404, "no document in this project to read the columns from")
+        tried = []
+        for m in docs:
+            pages = knowledge.pages(data_dir(), req.project, m["id"])
+            entries = [e for e in dictionary.from_pages(pages) if 1 <= e["index"] <= ncol]
+            tried.append({"doc": {"id": m["id"], "name": m["name"]}, "pages": pages, "entries": entries})
+    best = max(tried, key=lambda t: len(t["entries"]))
+    method = "rules"
+    llm = get_llm()
+    if len(best["entries"]) < ncol and llm is not None:
+        try:
+            by_llm = dictionary.from_llm(llm, best["pages"], ncol)
+        except Exception:  # noqa: BLE001 - the rules' reading still goes to the user
+            log.exception("dictionary: the language model could not read the columns")
+            by_llm = []
+        if len(by_llm) > len(best["entries"]):
+            best, method = {**best, "entries": by_llm}, "llm"
+    return {"doc": best["doc"], "method": method, "columns": ncol, "entries": best["entries"],
+            "problems": dictionary.check(best["entries"], ncol),
+            "candidates": [{**t["doc"], "found": len(t["entries"])} for t in tried]}
+
+
+@app.put("/api/workbooks/{wid}/dictionary")
+def apply_dictionary(wid: str, req: DictionaryApply):
+    """Name the dataset's columns as the user confirmed them; the card then gives the agent their units and
+    definitions."""
+    folder = _dataset_folder(wid)
+    gc.collect()  # a project chat may still hold the database open
+    dictionary.apply(folder, [e.model_dump() for e in req.entries], req.source)
+    rec = provenance.read(folder)
+    return {"id": wid, "name": rec["name"], "source": rec, **datasets.summary(folder)}
+
+
+@app.delete("/api/workbooks/{wid}/dictionary")
+def clear_dictionary(wid: str):
+    folder = _dataset_folder(wid)
+    gc.collect()
+    dictionary.clear(folder)
+    rec = provenance.read(folder)
+    return {"id": wid, "name": rec["name"], "source": rec, **datasets.summary(folder)}
 
 
 @app.delete("/api/datasets/{upload}")
