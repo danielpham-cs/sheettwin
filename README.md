@@ -30,6 +30,7 @@ local one, no data leaves the machine.
 - [Audit report](#audit-report)
 - [Python twin and verification (V1 / V2)](#python-twin-and-verification-v1--v2)
 - [What-if, history and corrections](#what-if-history-and-corrections)
+- [Datasets: folders of measurement files](#datasets-folders-of-measurement-files)
 - [Command line](#command-line)
 - [Architecture](#architecture)
 - [How the analysis works](#how-the-analysis-works)
@@ -550,6 +551,42 @@ What is not translated, in cells: two functions of a Hyperion add-in (4,358), li
 defined names whose workbook-level definition is unreadable (1,229), and `NOW` / `CELL` / `TODAY` (619). The one V1
 isolated mismatch differs from Excel by 5e-9 on a sum of large amounts: the file stores the values it reads with 15
 significant digits, and end to end (computed rather than read) the twin matches Excel exactly.
+
+## Datasets: folders of measurement files
+
+Some data is not a workbook: the NIST AMMT "Overhang Part X4" release is a folder per part, a CSV file per layer
+(250 per part), each row a measured point with 40 numeric columns and no header row. Parsed as workbooks, every file
+became a workbook of its own, with no table found and one "unused constant" issue per cell. A **dataset**
+(`sheetir/dataset.py`) reads the whole folder with DuckDB into one table instead:
+
+```
+measurements(part, layer, source_file, c01 … c40)     part: the number in the folder name (part01 -> 1)
+                                                      layer: the number in the file name (L0125.csv -> 125)
+```
+
+`NaN` (or an empty field) is NULL. Part 1 (250 files, 1.19M rows) imports in about 5 seconds. The dataset is stored
+like a workbook (`data/<id>/`, with `data.duckdb` and a `catalog.json` of one card), so the project catalog and the
+query agent use it unchanged; its card warns the agent about columns empty for whole layers (no XCT values in layers
+1–18) and columns where 0 stands for "nothing measured" (melt pool sizes at the start of a track).
+
+- **Upload**: choosing a folder of CSV files in the upload dialog asks whether to import it as one dataset (files go up
+  in batches with their paths: `POST /api/datasets`, `/{upload}/files`, `/{upload}/finish`). A CSV uploaded as a
+  workbook that has no table, no formula and almost only numbers comes back with `suggest_dataset: true`, and the
+  dialog offers to import it as a dataset instead. On the server: `sheetir dataset FOLDER --project ID`.
+- **Column dictionary** (`sheetir/dictionary.py`): the columns are named from a table in the project's documents —
+  numbered rows under a header with a unit column, such as the X4 description's Tables 1–3 ("11 Melt pool length mm
+  Major axis of fitted ellipse, threshold 80"). The dataset view shows what was read, with the page of each row; the
+  user edits and applies it, and the columns become `c11_melt_pool_length` with their unit and definition on the card.
+  The language model reads the table when the rules miss columns. `POST /workbooks/{id}/dictionary/suggest`,
+  `PUT` / `DELETE /workbooks/{id}/dictionary`.
+- **In the UI** a dataset opens on its overview (rows, parts, columns, the warnings, the dictionary) instead of the
+  sheet structure; structure, SQL, analysis and twin views say they do not apply (the API answers 409
+  `not_applicable`), and chat questions about it always go to the query agent.
+
+Documents: PDF text is read with PDFium (`pypdfium2`; pypdf split kerned words such as "T able 5"), long documents are
+cut page by page, and the passages given to the model carry their page, so answers cite it (Spec.pdf p.12) and the chat
+links each page (`GET /api/projects/{pid}/docs/{doc}/file#page=N`). A question in another language than the documents
+(Chinese about an English PDF) is first given its key terms in the documents' language by the model, for the search.
 
 ## What-if, history and corrections
 

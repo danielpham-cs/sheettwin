@@ -1,6 +1,6 @@
 "use client";
 
-import { AlertTriangle, CheckCircle2, CircleDashed, CircleHelp, FileX2, Loader2, RefreshCw, ShieldCheck, Trash2, UploadCloud, Wand2, X, XCircle } from "lucide-react";
+import { AlertTriangle, CheckCircle2, CircleDashed, CircleHelp, Database, FileX2, Loader2, RefreshCw, ShieldCheck, Trash2, UploadCloud, Wand2, X, XCircle } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useState } from "react";
 import { api, type FixSuggestion, type FixSuggestions, type IngestResult, type ParseError, type ParseStatus, type Summary, type Workbook } from "@/lib/api";
@@ -13,6 +13,7 @@ const STYLE: Record<ParseStatus, { icon: typeof CheckCircle2; tone: string }> = 
   check_failed: { icon: XCircle, tone: "text-rose-300 bg-rose-500/10 ring-rose-400/25" },
   unverified: { icon: CircleDashed, tone: "text-zinc-300 bg-white/5 ring-white/10" },
   failed: { icon: FileX2, tone: "text-rose-300 bg-rose-500/10 ring-rose-400/25" },
+  dataset: { icon: Database, tone: "text-cyan-200 bg-cyan-400/10 ring-cyan-300/25" },
 };
 
 /** The parse status as a pill (with label) or a bare icon. */

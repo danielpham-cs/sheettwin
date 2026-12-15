@@ -88,16 +88,28 @@ def _docx(data: bytes) -> str:
     return "\n".join(lines)
 
 
-def _pdf(data: bytes) -> str:
-    from pypdf import PdfReader
-    from pypdf.errors import PdfReadError
+def pdf_pages(data: bytes) -> list[str]:
+    """The text of each page, read with PDFium (pypdf splits words that are kerned apart: "T able 5", "P art 1")."""
+    import pypdfium2 as pdfium
 
     try:
-        reader = PdfReader(io.BytesIO(data))
-        pages = [(page.extract_text() or "").strip() for page in reader.pages]
-    except (PdfReadError, ValueError, KeyError) as e:
+        pdf = pdfium.PdfDocument(data)
+    except pdfium.PdfiumError as e:
         raise DocError(400, "unreadable", "this PDF cannot be read") from e
-    return "\n\n".join(f"[page {i}]\n{t}" for i, t in enumerate(pages, start=1) if t)
+    try:
+        pages = []
+        for i in range(len(pdf)):
+            page = pdf[i]
+            text = page.get_textpage().get_text_range()
+            pages.append(text.replace("\r\n", "\n").replace("\r", "\n").strip())
+            page.close()
+        return pages
+    finally:
+        pdf.close()
+
+
+def _pdf(data: bytes) -> str:
+    return "\n\n".join(f"[page {i}]\n{t}" for i, t in enumerate(pdf_pages(data), start=1) if t)
 
 
 def extract(name: str, data: bytes) -> str:
@@ -162,6 +174,24 @@ def text(data: Path, pid: str, doc_id: str) -> str:
     return (_doc_dir(data, pid, doc_id) / "text.txt").read_text(encoding="utf-8")
 
 
+def file(data: Path, pid: str, doc_id: str) -> tuple[Path, dict]:
+    """The document as it was added, and its meta.json."""
+    d = _doc_dir(data, pid, doc_id)
+    meta = json.loads((d / "meta.json").read_text(encoding="utf-8"))
+    p = d / meta["name"]
+    if not p.exists():
+        raise DocError(404, "not_found", "the document's file is missing")
+    return p, meta
+
+
+def pages(data: Path, pid: str, doc_id: str) -> list[str]:
+    """A document's text page by page: a PDF's pages, anything else as one page."""
+    p, _ = file(data, pid, doc_id)
+    if p.suffix.lower() == ".pdf":
+        return pdf_pages(p.read_bytes())
+    return [text(data, pid, doc_id)]
+
+
 # ---- context for the prompts -----------------------------------------------------------------------------------------
 
 def _chunks(doc_text: str) -> list[str]:
@@ -183,15 +213,58 @@ def _chunks(doc_text: str) -> list[str]:
     return out
 
 
+_PAGE = re.compile(r"^\[page (\d+)\]\n", re.MULTILINE)  # how extract() marks a PDF's pages
+
+
+def _pages_of(doc_text: str) -> list[tuple[int | None, str]]:
+    """(page number, text) of a PDF's text as extract() wrote it; (None, text) for any other document."""
+    parts = _PAGE.split(doc_text)
+    if len(parts) == 1:
+        return [(None, doc_text)]
+    out = [(None, parts[0])] if parts[0].strip() else []
+    out += [(int(parts[k]), parts[k + 1]) for k in range(1, len(parts) - 1, 2)]
+    return out
+
+
+def _cjk_share(text: str) -> float:
+    letters = [ch for ch in text if ch.isalpha()]
+    return sum(1 for ch in letters if "\u3000" <= ch <= "\u9fff" or "\uac00" <= ch <= "\ud7af") / len(letters) \
+        if letters else 0.0
+
+
+KEYWORDS_SYSTEM = """You help search documents written in {language} for the passages that answer a question asked in
+another language. Write the question's key terms in {language}, with the technical words such a document would use
+for them and close synonyms. Return JSON {{"keywords": [...]}}: at most 12 short words or phrases."""
+KEYWORDS_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["keywords"],
+                   "properties": {"keywords": {"type": "array", "items": {"type": "string"}}}}
+
+
+def search_terms(question: str, docs_text: str, llm=None) -> str:
+    """What the passages are searched with: the question, plus its terms in the documents' language when the two
+    differ (a question in Chinese about an English PDF shares no word with it) and a language model is set."""
+    asked_cjk, docs_cjk = _cjk_share(question) > 0.3, _cjk_share(docs_text[:20_000]) > 0.3
+    if llm is None or asked_cjk == docs_cjk:
+        return question
+    language = "Chinese" if docs_cjk else "English"
+    try:
+        words = llm.json(KEYWORDS_SYSTEM.format(language=language), question, KEYWORDS_SCHEMA, "keywords")["keywords"]
+    except Exception:  # noqa: BLE001 - the question alone still finds what shares its words
+        return question
+    return " ".join([question, *map(str, words[:12])])
+
+
 CONTEXT_INTRO = """# Project context (set by the user)
 The user gave these for this project. Follow the instructions where they apply. Use the documents as background:
 what terms mean, business rules, how the data is organized. The rules above still hold: figures about the workbooks come
-from their data; when something in your answer comes from a document, name the document."""
+from their data; when something in your answer comes from a document, name the document, and its page when the text
+gives one (a PDF's pages are marked [page N]): (Spec.pdf p.12)."""
 
 
-def context_for(data: Path, pid: str, question: str) -> tuple[str, list[dict]]:
+def context_for(data: Path, pid: str, question: str, llm=None) -> tuple[str, list[dict]]:
     """The context block for a question in project `pid`, and the documents it draws on
-    ([{id, name, whole}] where `whole` is false when only passages were given). Empty when there is nothing to give."""
+    ([{id, name, whole, pages}] where `whole` is false when only passages were given, and `pages` lists the pages
+    those passages come from). Empty when there is nothing to give. With `llm`, a question in another language than
+    the documents is searched with its terms in theirs (search_terms)."""
     instructions = projects.instructions(data, pid).strip()
     docs = [(m, text(data, pid, m["id"])) for m in listing(data, pid)]
     if not instructions and not docs:
@@ -206,19 +279,24 @@ def context_for(data: Path, pid: str, question: str) -> tuple[str, list[dict]]:
             parts.append(f"### {m['name']}\n{t}")
             used.append({"id": m["id"], "name": m["name"], "whole": True})
     elif docs:
-        pieces = [(i, j, c) for i, (_, t) in enumerate(docs) for j, c in enumerate(_chunks(t))]
-        bm25 = BM25Okapi([tokenize(c) or ["_"] for _, _, c in pieces])
-        scores = bm25.get_scores(tokenize(question) or ["_"])
+        # (document, page, order, passage): a PDF is cut page by page, so every passage knows its page
+        pieces = [(i, page, n, c) for i, (_, t) in enumerate(docs)
+                  for n, (page, c) in enumerate((page, c) for page, body in _pages_of(t) for c in _chunks(body))]
+        bm25 = BM25Okapi([tokenize(c) or ["_"] for *_, c in pieces])
+        query = search_terms(question, "\n".join(t for _, t in docs), llm)
+        scores = bm25.get_scores(tokenize(query) or ["_"])
         chosen, size = [], 0
         for k in sorted(range(len(pieces)), key=lambda k: -scores[k]):
-            if size + len(pieces[k][2]) > INLINE_BUDGET:
+            if size + len(pieces[k][3]) > INLINE_BUDGET:
                 continue
             chosen.append(k)
-            size += len(pieces[k][2])
+            size += len(pieces[k][3])
         parts.append("## Documents (the passages most relevant to the question; the documents are longer)")
         for i, (m, _) in enumerate(docs):
-            mine = sorted((pieces[k][1], pieces[k][2]) for k in chosen if pieces[k][0] == i)
+            mine = sorted((pieces[k][2], pieces[k][1], pieces[k][3]) for k in chosen if pieces[k][0] == i)
             if mine:
-                parts.append(f"### {m['name']}\n" + "\n[…]\n".join(c for _, c in mine))
-                used.append({"id": m["id"], "name": m["name"], "whole": False})
+                parts.append(f"### {m['name']}\n" + "\n[…]\n".join(
+                    (f"[page {page}]\n{c}" if page else c) for _, page, c in mine))
+                used.append({"id": m["id"], "name": m["name"], "whole": False,
+                             "pages": sorted({page for _, page, _ in mine if page})})
     return "\n\n".join(parts), used

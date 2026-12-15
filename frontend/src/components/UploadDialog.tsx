@@ -1,6 +1,6 @@
 "use client";
 
-import { CircleAlert, CircleCheck, Copy, FlaskConical, FolderOpen, Loader2, UploadCloud, X } from "lucide-react";
+import { CircleAlert, CircleCheck, Copy, Database, FileSpreadsheet, FlaskConical, FolderOpen, Loader2, UploadCloud, X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useRef, useState } from "react";
 import { api, ApiError, type IngestResult } from "@/lib/api";
@@ -18,6 +18,13 @@ type Props = {
 };
 
 const EXTENSIONS = [".xlsx", ".xlsm", ".xls", ".ods", ".csv", ".tsv"];
+const DATA_EXTENSIONS = [".csv", ".tsv", ".txt"]; // what a dataset is made of (sheetir/dataset.py)
+const BATCH = 20; // dataset files per request
+
+const isDataFile = (f: File) => DATA_EXTENSIONS.some((ext) => f.name.toLowerCase().endsWith(ext));
+/** The dataset's name: the folder the user chose (the first part of the files' paths), else the first file's name. */
+const datasetName = (files: File[]) =>
+  files[0]?.webkitRelativePath?.split("/")[0] || files[0]?.name.replace(/\.[^.]+$/, "") || "dataset";
 
 /** A file of a multi-file upload: waiting, being parsed, stored (parsed, a duplicate, or unparseable), or refused. */
 type Item = { name: string; state: "queued" | "parsing" | "done" | "refused"; result?: IngestResult; error?: string };
@@ -28,6 +35,10 @@ export function UploadDialog({ open, project, onClose, onDone, onDoneMany }: Pro
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [items, setItems] = useState<Item[]>([]);
+  // Many CSV files chosen: asked first whether they are one dataset or separate workbooks.
+  const [choice, setChoice] = useState<File[] | null>(null);
+  // Workbook uploads that found no table in numbers only: the offer to import the same files as a dataset.
+  const [suggest, setSuggest] = useState<{ files: File[]; results: IngestResult[] } | null>(null);
   const input = useRef<HTMLInputElement>(null);
   const folder = useRef<HTMLInputElement>(null);
   const activeUpload = useRef<{ cancelled: boolean } | null>(null);
@@ -44,6 +55,8 @@ export function UploadDialog({ open, project, onClose, onDone, onDoneMany }: Pro
     setOver(false);
     setItems([]);
     setError(null);
+    setChoice(null);
+    setSuggest(null);
     onClose();
   }
 
@@ -56,10 +69,51 @@ export function UploadDialog({ open, project, onClose, onDone, onDoneMany }: Pro
     close();
   }
 
-  const reason = (e: unknown) =>
-    e instanceof ApiError && e.kind === "unsupported_type" ? t.failure.unsupported(String(e.info?.ext ?? "")) : (e as Error).message;
+  const reason = (e: unknown) => {
+    if (e instanceof ApiError && e.kind === "unsupported_type") return t.failure.unsupported(String(e.info?.ext ?? ""));
+    const known = e instanceof ApiError && e.kind ? t.upload.dataset.errors[e.kind] : undefined;
+    return known ? `${known}（${(e as Error).message}）` : (e as Error).message;
+  };
 
-  async function run(label: string, task: () => Promise<IngestResult>) {
+  // A dataset: the files go up in batches with their paths in the chosen folder, then become one table. `replace`:
+  // the workbook results the same files made before the user switched to a dataset (removed first).
+  async function runDataset(files: File[], replace: IngestResult[] = []) {
+    if (activeUpload.current) return;
+    const job = { cancelled: false };
+    activeUpload.current = job;
+    setError(null);
+    setItems([]);
+    setChoice(null);
+    setSuggest(null);
+    let upload: string | null = null;
+    try {
+      setBusy(t.upload.dataset.preparing);
+      for (const r of replace) if (!r.duplicate) await api.remove(r.id).catch(() => {});
+      upload = (await api.startDataset()).upload;
+      for (let i = 0; i < files.length && !job.cancelled; i += BATCH) {
+        setBusy(t.upload.dataset.uploading(Math.min(i + BATCH, files.length), files.length));
+        await api.datasetFiles(upload, files.slice(i, i + BATCH));
+      }
+      if (job.cancelled) {
+        await api.cancelDataset(upload).catch(() => {});
+        onDoneMany([], 0, files.length);
+        return;
+      }
+      setBusy(t.upload.dataset.importing(files.length));
+      const result = await api.finishDataset(upload, datasetName(files), project);
+      upload = null; // imported: nothing left to cancel
+      onDone(result);
+      close();
+    } catch (e) {
+      if (upload) api.cancelDataset(upload).catch(() => {});
+      if (!job.cancelled) setError(reason(e));
+    } finally {
+      activeUpload.current = null;
+      setBusy(null);
+    }
+  }
+
+  async function run(label: string, task: () => Promise<IngestResult>, files: File[] = []) {
     if (activeUpload.current) return;
     const job = { cancelled: false };
     activeUpload.current = job;
@@ -71,7 +125,8 @@ export function UploadDialog({ open, project, onClose, onDone, onDoneMany }: Pro
       if (job.cancelled) onDoneMany([result], 0, 0);
       else {
         onDone(result);
-        close();
+        if (result.suggest_dataset && files.length) setSuggest({ files, results: [result] });
+        else close();
       }
     } catch (e) {
       if (job.cancelled) onDoneMany([], 1, 0);
@@ -108,15 +163,27 @@ export function UploadDialog({ open, project, onClose, onDone, onDoneMany }: Pro
     const refused = list.filter((x) => x.state === "refused").length;
     const skipped = job.cancelled ? list.length - stored.length - refused : undefined;
     onDoneMany(stored, refused, skipped);
+    if (!job.cancelled && stored.some((r) => r.suggest_dataset)) {
+      setSuggest({ files, results: stored });
+      return;
+    }
     // Close when everything went in cleanly; otherwise keep the list open so the user sees which files did not.
     if (!job.cancelled && !refused && stored.every((r) => !r.failed)) close();
   }
 
   function upload(files: FileList | null, fromFolder = false) {
     if (activeUpload.current || !files?.length) return;
-    const all = Array.from(files).filter((f) => !fromFolder ||
-      EXTENSIONS.some((ext) => f.name.toLowerCase().endsWith(ext)));
-    if (all.length === 1) run(t.upload.parsing(all[0].webkitRelativePath || all[0].name), () => api.upload(all[0], project));
+    const list = Array.from(files);
+    // A folder (or several files) of CSV only: maybe one dataset, so ask before parsing each as a workbook.
+    const data = list.filter(isDataFile);
+    if (data.length > 1 && (fromFolder ? data.length === list.filter((f) => !f.name.startsWith(".")).length : data.length === list.length)) {
+      setItems([]);
+      setError(null);
+      setChoice(data);
+      return;
+    }
+    const all = list.filter((f) => !fromFolder || EXTENSIONS.some((ext) => f.name.toLowerCase().endsWith(ext)));
+    if (all.length === 1) run(t.upload.parsing(all[0].webkitRelativePath || all[0].name), () => api.upload(all[0], project), all);
     else if (all.length > 1) runMany(all);
     else {
       setItems([]);
@@ -216,15 +283,44 @@ export function UploadDialog({ open, project, onClose, onDone, onDoneMany }: Pro
               </ul>
             )}
 
+            {choice && !busy && (
+              <div role="group" aria-labelledby="dataset-question" className="mt-4 rounded-lg border border-white/10 bg-white/[0.03] p-3">
+                <p id="dataset-question" className="mb-2 text-sm font-medium text-zinc-100">{t.upload.dataset.question(choice.length)}</p>
+                <button onClick={() => runDataset(choice)}
+                  className="flex w-full items-start gap-3 rounded-md border border-cyan-300/30 bg-cyan-400/[0.07] p-3 text-left hover:bg-cyan-400/[0.12]">
+                  <Database className="mt-0.5 size-4 shrink-0 text-cyan-300" />
+                  <span><span className="block text-sm text-zinc-100">{t.upload.dataset.asDataset}</span>
+                    <span className="block text-xs text-zinc-400">{t.upload.dataset.asDatasetHint}</span></span>
+                </button>
+                <button onClick={() => { const files = choice; setChoice(null); if (files.length === 1) run(t.upload.parsing(files[0].name), () => api.upload(files[0], project), files); else runMany(files); }}
+                  className="mt-2 flex w-full items-start gap-3 rounded-md border border-white/10 p-3 text-left hover:bg-white/[0.05]">
+                  <FileSpreadsheet className="mt-0.5 size-4 shrink-0 text-emerald-300" />
+                  <span><span className="block text-sm text-zinc-100">{t.upload.dataset.asWorkbooks}</span>
+                    <span className="block text-xs text-zinc-400">{t.upload.dataset.asWorkbooksHint}</span></span>
+                </button>
+              </div>
+            )}
+
+            {suggest && !busy && (
+              <div role="alert" className="mt-4 rounded-lg border border-amber-300/25 bg-amber-400/[0.07] p-3 text-sm text-amber-50">
+                <p className="flex items-start gap-2"><Database className="mt-0.5 size-4 shrink-0 text-amber-300" />{t.upload.dataset.suggest(suggest.files.length)}</p>
+                <div className="mt-3 flex gap-2">
+                  <button onClick={() => runDataset(suggest.files, suggest.results)}
+                    className="rounded-md bg-blue-600 px-3 py-1.5 text-sm font-medium text-snow hover:bg-blue-500">{t.upload.dataset.switchTo}</button>
+                  <button onClick={close} className="rounded-md px-3 py-1.5 text-sm text-zinc-300 hover:bg-white/[0.06]">{t.upload.dataset.keep}</button>
+                </div>
+              </div>
+            )}
+
             {error && (
               <p role="alert" className="mt-3 rounded-md border border-rose-400/20 bg-rose-500/10 px-3 py-2 text-sm text-rose-200">{error}</p>
             )}
 
-            {finished ? (
+            {finished && !suggest ? (
               <button onClick={close} className="mt-4 w-full rounded-md bg-blue-600 py-2.5 text-sm font-medium text-snow hover:bg-blue-500">
                 {t.upload.done}
               </button>
-            ) : !busy && (
+            ) : !busy && !choice && !suggest && (
               <>
                 <div className="mt-5 flex items-center gap-3">
                   <span className="h-px flex-1 bg-white/10" />
