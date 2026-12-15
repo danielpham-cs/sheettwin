@@ -529,6 +529,7 @@ const zh = {
       clear: "清除這個沒被使用的值。如果它其實應該被使用，請改成讓正確的公式參照它。",
       fixed_value: (value: string) => `把公式換成目前的結果 ${value}，數值就不會每次開啟都改變。`,
       own_row: (from: string, to: string) => `把 ${from} 改成同一列的 ${to}。`,
+      own_column: (from: string, to: string) => `把 ${from} 改成同一欄的 ${to}。`,
       widen_range: (from: string, to: string) => `把範圍 ${from} 擴大到 ${to}，把緊鄰卻漏掉的值算進去。`,
     },
     manual: "這個問題沒有自動修正。可以在下方自行修改儲存格，或在確定沒問題時忽略它。",
@@ -569,10 +570,12 @@ const zh = {
     unresolved_name: "無法解析的已定義名稱。",
     array_formula: "陣列公式（CSE）：已處理，但值得檢查。",
     row_mismatch: "這個公式讀的是別一列的儲存格，而同欄其他公式都讀自己這一列：常是參照沒有跟著更新。",
+    col_mismatch: "這個公式讀的是別一欄的儲存格，而同列寫法相同的其他公式都讀自己那一欄：常是公式往右複製時參照沒有跟著移動。",
     range_omits_adjacent: "SUM（或 AVERAGE、MIN…）少算了：範圍旁邊緊鄰著同類的值，卻沒有被算進去。",
   } as Record<string, string>,
   issueTitle: {
-    inconsistent_formula: "同一欄的公式不一致", row_mismatch: "讀到別列的資料", range_omits_adjacent: "範圍漏掉相鄰的值",
+    inconsistent_formula: "同一欄的公式不一致", row_mismatch: "讀到別列的資料", col_mismatch: "讀到別欄的資料",
+    range_omits_adjacent: "範圍漏掉相鄰的值",
     hardcoded_in_formula_column: "公式欄裡的手打數值", missing_formula: "計算欄中的空白格",
     hardcoded_constant: "寫死在公式裡的常數", approximate_lookup: "非精確比對的查找",
     dynamic_ref: "動態參照（INDIRECT / OFFSET）", volatile: "易變函數（TODAY、NOW…）", orphan: "沒有被使用的值",
@@ -582,7 +585,7 @@ const zh = {
   } as Record<string, string>,
   grid: {
     values: "數值", formulas: "公式", row: "列", compare: "同類的列並排比較",
-    legend: { bad: "有問題的格", ok: "和同欄一致", ref_bad: "誤讀的格", ref_good: "應該讀的格", warn: "含同一個寫死的數字" } as Record<string, string>,
+    legend: { bad: "有問題的格", ok: "和同欄一致", ok_row: "和同列一致", ref_bad: "誤讀的格", ref_good: "應該讀的格", warn: "含同一個寫死的數字" } as Record<string, string>,
   },
   preview: {
     title: "套用後的影響", computing: "計算中…", cell: "儲存格", what: "內容", now: "目前", after: "套用後", change: "變化",
@@ -629,6 +632,7 @@ const zh = {
       groupsTitle: "公式群組", download: "下載 Python 分身（twin.py）", at: (when: string, s: number) => `檢查於 ${when} · ${s} 秒`,
       known: "pycel 與 Excel 不同、分身跟隨 Excel 的情況（算一致）", more: (n: number) => `還有 ${n} 筆`,
       noBaseline: "這個檔案沒有 Excel 存下的計算值（不是用 Excel 存檔的），V1 沒有東西可比；V2 仍會用 pycel 驗證。",
+      notSaved: (n: number) => `另有 ${n.toLocaleString()} 格沒有 Excel 存下的值（在 Excel 之外修改過的儲存格，以及讀取它們的公式），V1 不比對；V2 會驗證。`,
     },
     whatif: {
       inputs: "可以改的輸入", search: "搜尋儲存格或標籤（例如 Rate、Inputs!B1）", noInputs: "找不到可改的輸入格；用搜尋找任何數值格",
@@ -1321,6 +1325,7 @@ const en: typeof zh = {
       clear: "Clear the unused value. If it should be used, point the right formula at it instead.",
       fixed_value: (value: string) => `Replace the formula with its current result, ${value}, so it no longer changes on every open.`,
       own_row: (from: string, to: string) => `Read ${to}, on the formula's own row, instead of ${from}.`,
+      own_column: (from: string, to: string) => `Read ${to}, in the formula's own column, instead of ${from}.`,
       widen_range: (from: string, to: string) => `Widen the range from ${from} to ${to}, so it takes in the values next to it.`,
     },
     manual: "There is no automatic fix for this one. Edit the cell below yourself, or ignore the issue if it is intended.",
@@ -1361,10 +1366,12 @@ const en: typeof zh = {
     unresolved_name: "A defined name that could not be resolved.",
     array_formula: "An array (CSE) formula: handled, but worth reviewing.",
     row_mismatch: "The formula reads a cell from another row, while the other formulas of its column read their own row: often a reference that was not updated.",
+    col_mismatch: "The formula reads a cell from another column, while the other formulas of its row written like it read their own column: often a reference that was not moved when the formula was copied across.",
     range_omits_adjacent: "A SUM (or AVERAGE, MIN…) stops short: values right next to its range, like the ones it covers, are left out.",
   },
   issueTitle: {
     inconsistent_formula: "Inconsistent formula in a column", row_mismatch: "Reads a value from another row",
+    col_mismatch: "Reads a value from another column",
     range_omits_adjacent: "Range leaves out an adjacent value",
     hardcoded_in_formula_column: "Typed-in value in a formula column", missing_formula: "Empty cell in a calculated column",
     hardcoded_constant: "Constant hard-coded in formulas", approximate_lookup: "Approximate lookup over text keys",
@@ -1375,7 +1382,7 @@ const en: typeof zh = {
   },
   grid: {
     values: "Values", formulas: "Formulas", row: "Row", compare: "Rows of the same kind, side by side",
-    legend: { bad: "Problem", ok: "Follows the column", ref_bad: "Read by mistake", ref_good: "Should be read", warn: "Same typed-in number" },
+    legend: { bad: "Problem", ok: "Follows the column", ok_row: "Follows the row", ref_bad: "Read by mistake", ref_good: "Should be read", warn: "Same typed-in number" },
   },
   preview: {
     title: "If you apply this", computing: "Computing…", cell: "Cell", what: "What it is", now: "Now", after: "After", change: "Change",
@@ -1422,6 +1429,7 @@ const en: typeof zh = {
       groupsTitle: "Formula groups", download: "Download the Python twin (twin.py)", at: (when: string, s: number) => `Checked ${when} · ${s}s`,
       known: "Where pycel differs from Excel and the twin follows Excel (counted as agreeing)", more: (n: number) => `${n} more`,
       noBaseline: "The file holds no values computed by Excel (it was not last saved by Excel), so V1 has nothing to compare with; V2 still checks the twin with pycel.",
+      notSaved: (n: number) => `${n.toLocaleString()} more formula ${n === 1 ? "cell has" : "cells have"} no value saved by Excel (a cell changed outside Excel, or a formula that reads one): V1 leaves ${n === 1 ? "it" : "them"} out, V2 checks ${n === 1 ? "it" : "them"}.`,
     },
     whatif: {
       inputs: "Inputs you can change", search: "Search cells or labels (e.g. Rate, Inputs!B1)", noInputs: "No inputs found: search for any value cell",

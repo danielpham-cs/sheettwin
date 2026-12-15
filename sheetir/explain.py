@@ -20,9 +20,9 @@ from .report import KINDS
 from .store import table_bodies
 
 # Kinds that usually mean a wrong result, most telling first; the rest are risks or habits worth a look.
-LIKELY = ("row_mismatch", "inconsistent_formula", "range_omits_adjacent", "hardcoded_in_formula_column", "broken_ref",
-          "unknown_sheet", "cycle", "missing_formula", "approximate_lookup", "unresolved_name", "unresolved_ref",
-          "parse_error")
+LIKELY = ("row_mismatch", "col_mismatch", "inconsistent_formula", "range_omits_adjacent", "hardcoded_in_formula_column",
+          "broken_ref", "unknown_sheet", "cycle", "missing_formula", "approximate_lookup", "unresolved_name",
+          "unresolved_ref", "parse_error")
 SEV_ORDER = {"high": 0, "medium": 1, "low": 2}
 
 T = {
@@ -44,6 +44,9 @@ T = {
         "row_mismatch": "{cell}{row} reads {src}{src_val} from row {src_row}, while the other formulas in column {L} "
                         "read column {RL} on their own row. On row {row_n} that is {own}{own_val}, probably the "
                         "intended cell.",
+        "col_mismatch": "{cell}{row} reads {src}{src_val} from column {src_col}, while the other formulas of row "
+                        "{row_n} written like it read row {R} in their own column. In column {L} that is "
+                        "{own}{own_val}, probably the intended cell.",
         "range_omits_adjacent": "{cell}{row} computes {fn} over {range} and leaves out {omitted}{omitted_val} right "
                                 "next to it, the same kind of value as the cells it covers. Values added at the edge "
                                 "of a range are easy to miss.",
@@ -75,6 +78,7 @@ T = {
         "fix": {
             "follow": "Use the column's formula: {expected}.",
             "row_mismatch": "Point it at {own} instead of {src}.",
+            "col_mismatch": "Point it at {own} instead of {src}.",
             "range_omits_adjacent": "Widen the range to {wider}.",
             "hardcoded_constant": "Put {v} in one input cell and point the formulas at it.",
             "approximate_lookup": "Add an exact-match argument (FALSE, or 0 for MATCH).",
@@ -106,6 +110,8 @@ T = {
         "missing_weak": "{cell}{row} 是空的，但{col}大部分是計算出來的。",
         "row_mismatch": "{cell}{row} 讀的是第 {src_row} 列的 {src}{src_val}，但 {L} 欄其他公式讀的都是同一列的 {RL} 欄。"
                         "在第 {row_n} 列應該是 {own}{own_val}。",
+        "col_mismatch": "{cell}{row} 讀的是 {src_col} 欄的 {src}{src_val}，但第 {row_n} 列寫法相同的其他公式，讀的都是自己那一欄"
+                        "的第 {R} 列。在 {L} 欄應該是 {own}{own_val}。",
         "range_omits_adjacent": "{cell}{row} 對 {range} 做 {fn}，卻漏掉緊鄰的 {omitted}{omitted_val}，那是和範圍內同類的值。"
                                 "在範圍邊上新增的值很容易漏算。",
         "cells_n": "（{n} 格）", "and": "和",
@@ -129,6 +135,7 @@ T = {
         "fix": {
             "follow": "改成同欄的公式：{expected}。",
             "row_mismatch": "把 {src} 改成 {own}。",
+            "col_mismatch": "把 {src} 改成 {own}。",
             "range_omits_adjacent": "把範圍擴大到 {wider}。",
             "hardcoded_constant": "把 {v} 放到一個輸入儲存格，再讓公式引用它。",
             "approximate_lookup": "加上精確比對參數（FALSE，MATCH 則用 0）。",
@@ -150,6 +157,7 @@ T = {
 _SEM_ROW = re.compile(r'^(\w+)\["(.*)"\]\.(\w+)$')
 _SEM_TOTAL = re.compile(r"^(\w+)\.total\.(\w+)$")
 _ROW_DETAIL = re.compile(r"reads (?P<src>\S+) from row (?P<row>\d+); .*\((?P<own>\S+) here\)")
+_COL_DETAIL = re.compile(r"reads (?P<src>\S+) from column (?P<col>[A-Z]+); .*\((?P<own>\S+) here\)")
 _CONST_DETAIL = re.compile(r"literal (?P<v>\S+) in .*\(applies to (?P<n>\d+) cells?\)")
 # A range that leaves out values next to it (sheetir.build.omission_detail): the function, its range, the runs of
 # cells left out (" and " between runs) and the range widened over them; A1 on the formula's own sheet.
@@ -371,6 +379,16 @@ class Explainer:
                          if own else "")
             text = t["row_mismatch"].format(**facts)
             fix = t["fix"]["row_mismatch"].format(**facts)
+        elif kind == "col_mismatch" and (m := _COL_DETAIL.match(issue.get("detail") or "")):
+            src, own = self.cell(m["src"]), self.cell(m["own"])
+            facts.update(src=m["src"], src_col=m["col"], own=m["own"], row_n=c["row"], L=num_to_col(c["col"]),
+                         R=own["row"] if own else "?",
+                         src_val=t["val"].format(v=value_text(src["cached"] if src["formula"] else src["value"]))
+                         if src else "",
+                         own_val=t["val"].format(v=value_text(own["cached"] if own["formula"] else own["value"]))
+                         if own else "")
+            text = t["col_mismatch"].format(**facts)
+            fix = t["fix"]["col_mismatch"].format(**facts)
         elif kind == "range_omits_adjacent" and (m := OMIT_DETAIL.match(issue.get("detail") or "")):
             sheet, runs = cell_id.rsplit("!", 1)[0], m["cells"].split(" and ")
             facts.update(fn=m["fn"], range=m["range"], wider=m["wider"],

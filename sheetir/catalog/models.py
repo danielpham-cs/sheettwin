@@ -32,6 +32,7 @@ class ColumnDesc(BaseModel):
     unit: str | None = None
     dtype: str | None = None
     display_name: str | None = None
+    labels: list[str] = []  # the column's values when it names the rows of a short table (ColumnSpec.labels)
 
 
 class CatalogCard(BaseModel):

@@ -7,12 +7,16 @@ For an issue SheetIR picks the rows and columns worth seeing and marks what to l
     compare  for a formula that reads another row, the rows its column compares with, side by side (F5, F10, F15 of
              three cases), each labelled with its block (Case 1, Case 2, …), gaps between them shown as such
 
+A formula that reads another column (col_mismatch) is shown on its row beside its neighbours, with the row it reads
+above it (G61 among E61:H61, under E38:H38).
+
 Columns: the row's label, the columns its formula reads on its own row (for a typed-over or empty cell, the ones the
 column's formula would read), the issue's own column; at most five. Each cell carries its value (Excel's saved value,
 else the Python twin's), its formula and number format. Marks: bad (the issue), ok (cells that follow the pattern it
-breaks), ref_bad (the cell it reads by mistake), ref_good (the one it should read), warn (cells sharing a hard-coded
-constant). `highlight` lists the parts of the issue cell's formula that differ from what its column has. Nothing here
-is worded, so the excerpt needs no translation.
+breaks), ok_row (cells of its row that read their own column, which it does not), ref_bad (the cell it reads by
+mistake), ref_good (the one it should read), warn (cells sharing a hard-coded constant). `highlight` lists the parts of
+the issue cell's formula that differ from what its column has. Nothing here is worded, so the excerpt needs no
+translation.
 """
 
 from __future__ import annotations
@@ -24,7 +28,7 @@ import sqlite3
 
 from openpyxl.formula.tokenizer import Token, Tokenizer
 
-from .explain import _SEM_ROW, OMIT_DETAIL, Explainer
+from .explain import _COL_DETAIL, _SEM_ROW, OMIT_DETAIL, Explainer
 from .refs import addr, num_to_col, parse_ref
 from .store import table_bodies
 
@@ -187,6 +191,24 @@ class GridBuilder:
             for r in rows:
                 parts = [p for p in (self.block_label(sheet, r), self._text(sheet, r, lab) if lab else None) if p]
                 row_labels[r] = " · ".join(dict.fromkeys(parts)) or None
+        elif kind == "col_mismatch" and (m := _COL_DETAIL.match(issue.get("detail") or "")):
+            src, own = parse_ref(m["src"]), parse_ref(m["own"])
+            marks[f"{num_to_col(src.c1)}{src.r1}"] = "ref_bad"
+            marks[f"{num_to_col(own.c1)}{own.r1}"] = "ref_good"
+            highlight = [t for r, cc, t in _same_sheet_refs(c["formula"], sheet) if (r, cc) == (src.r1, src.c1)][:1]
+            rows = sorted({src.r1, row})
+            # its column, the one it reads by mistake and the nearest others of its row, under the row it reads
+            cols = {col, src.c1} | ({lab} if lab else set())
+            for d in sorted(range(-MAX_COLS, MAX_COLS + 1), key=lambda d: (abs(d), d)):
+                if len(cols) >= MAX_COLS:
+                    break
+                if col + d >= 1 and self.at(sheet, row, col + d):
+                    cols.add(col + d)
+            for cc in cols - {col, lab}:
+                other = self.at(sheet, row, cc)
+                if other and other["formula"] and {c2 for r, c2, _ in _same_sheet_refs(other["formula"], sheet)
+                                                   if r == src.r1} == {cc}:
+                    marks[f"{num_to_col(cc)}{row}"] = "ok_row"
         elif kind == "range_omits_adjacent" and (m := OMIT_DETAIL.match(issue.get("detail") or "")):
             # the values left out nearest the range, the range's own cells at that edge, and the total
             rng = parse_ref(m["range"])

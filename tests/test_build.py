@@ -116,3 +116,17 @@ def test_cycle_is_reported(tmp_path):
     res = build_ir(tmp_path / "c.xlsx", tmp_path / "c.db")
     acyclic = next(c for c in res.checks if c[0] == "acyclic")
     assert not acyclic[1]
+
+
+def test_broken_refs_are_reported_however_excel_writes_them(tmp_path):
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Data"
+    ws["B1"] = 5
+    ws["D1"], ws["D3"], ws["D5"] = "=#REF!-B1", "=SUM(#REF!)", "=Data!#REF!+B1"
+    ws["D7"] = "=#REF!+#REF!"  # one issue per cell
+    ws["D9"], ws["D11"] = "=IF(B1>3,#N/A,B1)", '="#REF!"&B1'  # an error typed on purpose, and plain text
+    wb.save(tmp_path / "r.xlsx")
+    con = sqlite3.connect(build_ir(tmp_path / "r.xlsx", tmp_path / "r.db", verify=False).db_path)
+    rows = q(con, "SELECT cell_id, severity FROM issues WHERE kind='broken_ref' ORDER BY issue_id")
+    assert rows == [(f"Data!D{r}", "high") for r in (1, 3, 5, 7)]

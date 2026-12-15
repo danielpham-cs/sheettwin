@@ -148,6 +148,11 @@ def parse_formula(text: str, sheet: str, row: int, col: int, resolver: Resolver)
             _emit(stack, value, pf.refs[n:])
             continue
 
+        # Excel writes a deleted reference as a bare #REF!, which the tokenizer calls an error literal, not a range.
+        if tok.type == Token.OPERAND and tok.subtype == Token.ERROR and value.upper() == "#REF!":
+            if ("broken_ref", value) not in pf.issues:
+                pf.issues.append(("broken_ref", value))
+
         _emit(stack, value)
         pf.template.append(["t", value])
 

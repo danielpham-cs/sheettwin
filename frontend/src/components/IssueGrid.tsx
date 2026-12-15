@@ -23,6 +23,7 @@ export function fmtCell(v: unknown, nf?: string | null): string {
 const MARK: Record<GridMark, string> = {
   bad: "bg-rose-500/15 font-semibold text-rose-200 ring-2 ring-inset ring-rose-400",
   ok: "bg-emerald-400/10 text-zinc-200",
+  ok_row: "bg-emerald-400/10 text-zinc-200",
   ref_bad: "bg-rose-500/10 text-rose-200 outline-2 outline-dashed -outline-offset-[3px] outline-rose-400",
   ref_good: "bg-emerald-400/10 text-emerald-200 outline-2 outline-dashed -outline-offset-[3px] outline-emerald-400",
   warn: "bg-amber-400/15 text-amber-100",
@@ -30,11 +31,12 @@ const MARK: Record<GridMark, string> = {
 const SWATCH: Record<GridMark, string> = {
   bad: "bg-rose-500/30 ring-2 ring-inset ring-rose-400",
   ok: "bg-emerald-400/25",
+  ok_row: "bg-emerald-400/25",
   ref_bad: "outline-2 outline-dashed outline-rose-400",
   ref_good: "outline-2 outline-dashed outline-emerald-400",
   warn: "bg-amber-400/30",
 };
-const ORDER: GridMark[] = ["bad", "ok", "ref_bad", "ref_good", "warn"];
+const ORDER: GridMark[] = ["bad", "ok", "ok_row", "ref_bad", "ref_good", "warn"];
 
 /** `text` with each of `parts` highlighted (the part of a formula that differs from its column's). */
 function Highlighted({ text, parts }: { text: string; parts: string[] }) {

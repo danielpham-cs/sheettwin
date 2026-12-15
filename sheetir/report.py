@@ -23,6 +23,9 @@ KINDS = {
     "row_mismatch": {
         "zh": ("讀到別列的資料", "這個公式讀的是別一列的儲存格，而同欄其他公式都讀自己這一列：常是參照沒有跟著更新。"),
         "en": ("Reads a value from another row", "The formula reads a cell from another row, while the other formulas of its column read their own row: often a reference that was not updated.")},
+    "col_mismatch": {
+        "zh": ("讀到別欄的資料", "這個公式讀的是別一欄的儲存格，而同列寫法相同的其他公式都讀自己那一欄：常是公式往右複製時參照沒有跟著移動。"),
+        "en": ("Reads a value from another column", "The formula reads a cell from another column, while the other formulas of its row written like it read their own column: often a reference that was not moved when the formula was copied across.")},
     "range_omits_adjacent": {
         "zh": ("範圍漏掉相鄰的值", "SUM（或 AVERAGE、MIN…）少算了：範圍旁邊緊鄰著同類的值，卻沒有被算進去。"),
         "en": ("Range leaves out an adjacent value", "A SUM (or AVERAGE, MIN…) stops short: values right next to its range, like the ones it covers, are left out.")},

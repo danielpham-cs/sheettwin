@@ -7,7 +7,7 @@ from openpyxl import Workbook, load_workbook
 from openpyxl.workbook.defined_name import DefinedName
 
 from sheetir.build import build_ir
-from sheetir.fixes import _formula_block, _recalc_on_load, apply, suggest
+from sheetir.fixes import _drop_results, _formula_block, _recalc_on_load, apply, stale_after, suggest
 from sheetir.sample import make_quotation
 
 
@@ -109,6 +109,44 @@ def test_recalc_on_load_keeps_the_schema_order():
                                    '<calcPr fullCalcOnLoad="1"/><extLst/></workbook>')
     assert _recalc_on_load('<workbook><calcPr calcId="191029"/></workbook>') == \
         '<workbook><calcPr fullCalcOnLoad="1" calcId="191029"/></workbook>'
+
+
+def test_stale_after_follows_ranges_and_chains(tmp_path):
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "S"
+    ws["A1"], ws["A3"], ws["D1"] = 1, 3, 5
+    ws["B1"] = "=SUM(A1:A3)"
+    ws["C1"] = "=B1*2"
+    ws["C2"] = "=SUM(C:C)"
+    ws["E1"] = "=D1+1"
+    other = wb.create_sheet("T")
+    other["A1"] = "=S!C1"
+    other["A2"] = "=A2+0"  # reads only itself
+    wb.save(tmp_path / "s.xlsx")
+    db = tmp_path / "s.db"
+    build_ir(tmp_path / "s.xlsx", db, verify=False)
+    chain = {"S!B1", "S!C1", "S!C2", "T!A1"}
+    assert stale_after(db, ["S!A1"]) == chain
+    assert stale_after(db, ["S!A2"]) == chain  # an empty cell inside the range SUM reads
+    assert stale_after(db, ["S!D1"]) == {"S!E1"}
+    assert stale_after(db, ["S!B1", "S!C1"]) == {"S!C2", "T!A1"}  # the edited cells themselves are rewritten
+    assert stale_after(db, ["S!Z9", "T!A1"]) == set()
+
+
+def test_drop_results_leaves_the_formula_alone():
+    xml = ('<sheetData><row r="1"><c r="A1" s="3"><v>2</v></c>'
+           '<c r="B1" s="4" t="str"><f>A1&amp;"x"</f><v>2x</v></c>'
+           '<c r="C1"><f t="shared" ref="C1:C2" si="0">A1*2</f><v>4</v></c></row>'
+           '<row r="2"><c r="C2"><f t="shared" si="0"/><v>0</v></c><c r="D2" t="e"><f>1/0</f><v>#DIV/0!</v></c>'
+           '<c r="E2"><f>A1</f></c><c r="F2"/></row></sheetData>')
+    out = _drop_results(xml, {"A1", "B1", "C1", "D2", "E2", "F2", "Z1"})
+    assert out == ('<sheetData><row r="1"><c r="A1" s="3"><v>2</v></c>'  # a typed value is not a result
+                   '<c r="B1" s="4"><f>A1&amp;"x"</f></c>'
+                   '<c r="C1"><f t="shared" ref="C1:C2" si="0">A1*2</f></c></row>'
+                   '<row r="2"><c r="C2"><f t="shared" si="0"/><v>0</v></c><c r="D2"><f>1/0</f></c>'
+                   '<c r="E2"><f>A1</f></c><c r="F2"/></row></sheetData>')
+    assert _drop_results(xml, set()) == xml
 
 
 def test_apply_writes_values_new_cells_and_clears(tmp_path):

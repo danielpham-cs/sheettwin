@@ -17,13 +17,17 @@ from dataclasses import dataclass
 from openpyxl.utils import range_boundaries
 
 from ..detect.models import TableSpec
+from ..refs import quote_sheet
 from ..tablemodel import _TOTAL_RE
+from ..verify import split_id
 from .headers import identifiers
 from .models import CleanTable, ColumnSpec
 from .types import candidate, column_type
 from .units import column_unit
 
 NOTE_MIN_LEN = 40
+LABEL_ROWS = 60   # a table of at most this many rows has the values of its label column listed on its card
+LABEL_LEN = 80
 
 
 @dataclass
@@ -38,8 +42,10 @@ class Cell:
 class SheetGrid:
     """One sheet's cells from the IR database, with merged ranges resolved."""
 
-    def __init__(self, sheet: str, cells: dict[tuple[int, int], Cell], merges: list[str]):
+    def __init__(self, sheet: str, cells: dict[tuple[int, int], Cell], merges: list[str],
+                 readers: dict[tuple[int, int], set[tuple[int, int]]] | None = None):
         self.sheet, self.cells = sheet, cells
+        self.readers = readers or {}  # cell -> the cells of this sheet whose formula names it (not through a range)
         self.cover: dict[tuple[int, int], tuple[int, int]] = {}
         self.merges: list[tuple[int, int, int, int]] = []
         for ref in merges:
@@ -66,7 +72,14 @@ class SheetGrid:
             cells[(row, col)] = Cell(vtype, None if raw is None else json.loads(raw), fmt, formula)
         merges = [r for (r,) in con.execute("SELECT ref FROM merges WHERE sheet = ?", (sheet,))] \
             if con.execute("SELECT 1 FROM sqlite_master WHERE name = 'merges'").fetchone() else []
-        return cls(sheet, cells, merges)
+        readers: dict[tuple[int, int], set[tuple[int, int]]] = {}
+        here = quote_sheet(sheet) + "!"
+        for src, dst in con.execute("SELECT src_id, dst_cell FROM edges WHERE src_kind = 'cell' AND "
+                                    "substr(src_id, 1, ?) = ? AND substr(dst_cell, 1, ?) = ?",
+                                    (len(here), here, len(here), here)):
+            (_, r1, k1), (_, r2, k2) = split_id(src), split_id(dst)
+            readers.setdefault((r1, k1), set()).add((r2, k2))
+        return cls(sheet, cells, merges, readers)
 
     def own(self, r: int, c: int) -> Cell | None:
         return self.cells.get((r, c))
@@ -90,17 +103,23 @@ class SheetGrid:
 
 
 def header_paths(spec: TableSpec, grid: SheetGrid) -> dict[int, list[str]]:
-    """Each column's header levels, top to bottom: merged cells give their value to every column they span; an unmerged
-    group label spans rightwards until the next label in its row (as in sheetir.structure._header_text)."""
-    c1, _, c2, _ = spec.bounds
+    """Each column's header levels, top to bottom: merged cells give their value to every column they span, and to no
+    other; an unmerged group label spans rightwards until the next label in its row (as in
+    sheetir.structure._header_text)."""
+    c1, _, c2, r2 = spec.bounds
     out: dict[int, list[str]] = {}
+    below = range(max(spec.header_rows), r2 + 1) if spec.header_rows else ()
     for col in range(c1, c2 + 1):
         parts: list[str] = []
+        if all(grid.at(r, col) is None for r in below):
+            out[col] = parts  # a spacer column: the group label on its left does not reach over it
+            continue
         for i, r in enumerate(sorted(spec.header_rows)):
             c = grid.at(r, col)
             if c is None and i < len(spec.header_rows) - 1:
-                c = next((grid.at(r, k) for k in range(col - 1, c1 - 1, -1) if grid.at(r, k) is not None), None)
-                if c is not None and grid.vertical_merge(r, col):
+                k = next((k for k in range(col - 1, c1 - 1, -1) if grid.at(r, k) is not None), None)
+                c = grid.at(r, k) if k else None
+                if c is not None and (grid.vertical_merge(r, col) or (r, k) in grid.cover):
                     c = None
             if c is not None and c.value is not None:
                 text = re.sub(r"\s+", " ", str(c.value)).strip()
@@ -122,6 +141,18 @@ def _is_subtotal(grid: SheetGrid, r: int, c1: int, c2: int, body_top: int) -> bo
         if x.formula and re.match(r"^=\s*(SUM|SUBTOTAL)\s*\(", x.formula, re.I):
             m = re.search(r"\(\s*(?:\d+\s*,\s*)?\$?([A-Z]{1,3})\$?(\d+)\s*:\s*\$?([A-Z]{1,3})\$?(\d+)\s*\)", x.formula)
             if m and m[1] == m[3] and int(m[2]) >= body_top and int(m[4]) < r:
+                return True
+    return False
+
+
+def _statement_line(grid: SheetGrid, r: int, c1: int, c2: int, body_top: int, r2: int, skip: set[int]) -> bool:
+    """Whether a row below reads subtotal row `r`, column by column: gross profit = net sales - total cost of sales,
+    under each period. The subtotal is then a line of a statement, which the lines after it are computed from, and
+    leaving it out would lose the figure. A share of the total (=B5/B$10, in another column, on the rows above) or a
+    grand total of the subtotals does not make it one."""
+    for c in range(c1, c2 + 1):
+        for rr, cc in grid.readers.get((r, c), ()):
+            if cc == c and r < rr <= r2 and rr not in skip and not _is_subtotal(grid, rr, c1, c2, body_top):
                 return True
     return False
 
@@ -176,7 +207,7 @@ def to_clean_table(spec: TableSpec, grid: SheetGrid, duckdb_name: str,
 
     # ---- which body rows hold data ---------------------------------------------------------------------------------
     skip = set(spec.total_rows) | set(spec.note_rows)
-    data_rows, subtotals, sections, notes = [], [], {}, []
+    data_rows, subtotals, sections, notes, lines = [], [], {}, [], []
     current = None
     for r in range(body_top, r2 + 1):
         if r in skip:
@@ -185,8 +216,10 @@ def to_clean_table(spec: TableSpec, grid: SheetGrid, duckdb_name: str,
         if not filled:
             continue  # blank row
         if _is_subtotal(grid, r, c1, c2, body_top):
-            subtotals.append(r)
-            continue
+            if not _statement_line(grid, r, c1, c2, body_top, r2, skip):
+                subtotals.append(r)
+                continue
+            lines.append(r)
         if len(filled) == 1 and filled[0][1].vtype == "text" and len(cols) >= 3:
             text = str(filled[0][1].value).strip()
             if len(text) > NOTE_MIN_LEN:
@@ -200,11 +233,17 @@ def to_clean_table(spec: TableSpec, grid: SheetGrid, duckdb_name: str,
         if current is not None:
             sections.setdefault(-r, current)
     spec = spec.model_copy(update={"note_rows": sorted(set(spec.note_rows) | set(notes))})
+    if lines:
+        warnings.append(f"{len(lines)} row(s) are subtotals that later rows are computed from (a statement: net sales, "
+                        "gross profit, ...); they are kept as rows, so do not add up a column over all rows")
 
     # ---- columns ---------------------------------------------------------------------------------------------------
     # columns that are empty in the header and the body (spacers) are dropped
     keep = [c for c in cols if paths[c] or any(grid.own(r, c) is not None for r in data_rows)]
     headers = [" / ".join(paths[c]) if paths[c] else None for c in keep]
+    if not spec.header_rows and len(keep) == 2 and all(
+            (x := grid.own(r, keep[0])) is None or x.vtype == "text" for r in data_rows):
+        headers = ["Item", "Value"]  # a list of 'label | value' pairs has no header row to name its columns
     names = identifiers(headers)
     values_by_col, specs = {}, []
     for c, name, header in zip(keep, names, headers):
@@ -234,10 +273,14 @@ def to_clean_table(spec: TableSpec, grid: SheetGrid, duckdb_name: str,
             unit = None
         present = [v for v in values if v is not None]
         distinct = list(dict.fromkeys(str(v) for v in present))
+        # the first text column that names the rows (a statement's line items, a list's product names): all its
+        # values go on the card, so a question about 'raw material' finds the table and the row without a query
+        names_rows = (dtype == "text" and not any(s.labels for s in specs) and 3 <= len(values) <= LABEL_ROWS
+                      and len(present) * 2 >= len(values) and len(distinct) >= 0.8 * len(present))
         specs.append(ColumnSpec(
             name=name, display_name=header or name, header_path=paths[c] or [name], dtype=dtype, unit=unit,
             null_ratio=round(1 - len(present) / len(values), 4) if values else 1.0, distinct_count=len(distinct),
-            sample_values=distinct[:5], source_col=c))
+            sample_values=distinct[:5], labels=[d[:LABEL_LEN] for d in distinct] if names_rows else [], source_col=c))
         values_by_col[c] = values
 
     # ---- section column --------------------------------------------------------------------------------------------

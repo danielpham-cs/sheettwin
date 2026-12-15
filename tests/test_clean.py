@@ -13,6 +13,7 @@ from sheetir.clean.normalize import SheetGrid, refine_spec, to_clean_table
 from sheetir.clean.types import candidate, column_type
 from sheetir.clean.units import column_unit, normalize_unit
 from sheetir.detect.models import TableSpec, specs_from_ir, validate_spec
+from sheetir.recalc import recalc_missing
 
 
 def _ir(tmp_path, wb: Workbook, name="w.xlsx"):
@@ -93,9 +94,10 @@ def test_specs_from_ir_refined_carry_header_levels_total_notes_and_title(tmp_pat
     (spec,) = specs_from_ir(con)
     assert spec.table_id == "dt_t3__t1" and spec.sheet == "DT_T3"
     assert spec.title == "BÁO CÁO DOANH THU THÁNG 3/2026" and spec.source == "rule:heuristic"
-    # detection reads one header row and ends at the note; refine_spec finds the second header row and the total
+    # detection ends at the total row (the note under it is no part of the table); refine_spec keeps both header rows
     spec = refine_spec(spec, SheetGrid.load(con, spec.sheet))
-    assert spec.header_rows == [3, 4] and spec.total_rows == [11] and spec.note_rows == [12]
+    assert spec.header_rows == [3, 4] and spec.total_rows == [11] and spec.note_rows == []
+    assert spec.bounds == (1, 3, 3, 11)
 
 
 def test_clean_table_flattens_headers_drops_subtotals_and_keeps_sections(tmp_path):
@@ -113,6 +115,52 @@ def test_clean_table_flattens_headers_drops_subtotals_and_keeps_sections(tmp_pat
     revenue = next(c for c in t.columns if c.name == "ket_qua_doanh_thu")
     assert revenue.dtype == "float" and revenue.unit == "trieu_vnd"
     assert revenue.header_path == ["Kết quả", "Doanh thu (triệu đồng)"]
+
+
+def _sheet(tmp_path, rows):
+    wb = Workbook()
+    for r, row in enumerate(rows, start=1):
+        for c, v in enumerate(row, start=1):
+            if v is not None:
+                wb.active.cell(r, c, v)
+    con = _ir(tmp_path, wb)
+    (spec,) = specs_from_ir(con)
+    grid = SheetGrid.load(con, spec.sheet, recalc_missing(con))  # openpyxl stores no formula results
+    return to_clean_table(refine_spec(spec, grid), grid, "t")
+
+
+def test_statement_subtotals_that_later_rows_are_computed_from_stay_rows(tmp_path):
+    # 'Net sales' adds the rows above it, and 'Gross profit' is computed from it: a line of the statement to ask about
+    _, rows, t = _sheet(tmp_path, [
+        ("Line", "2023", "2024"),
+        ("Product sales", 10, 12), ("Service sales", 5, 6),
+        ("Net sales", "=SUM(B2:B3)", "=SUM(C2:C3)"),
+        ("Cost of goods", 4, 5),
+        ("Gross profit", "=B4-B5", "=C4-C5"),
+    ])
+    assert [r[1:] for r in rows] == [["Product sales", 10, 12], ["Service sales", 5, 6], ["Net sales", 15, 18],
+                                     ["Cost of goods", 4, 5], ["Gross profit", 11, 13]]
+    assert t.subtotal_rows == [] and any("subtotals that later rows are computed from" in w for w in t.warnings)
+
+
+def test_subtotal_that_nothing_reads_is_still_dropped(tmp_path):
+    _, rows, t = _sheet(tmp_path, [
+        ("Item", "Qty", "Cost"),
+        ("Pen", 1, 10), ("Ink", 3, 30),
+        ("Subtotal", "=SUM(B2:B3)", "=SUM(C2:C3)"),
+        ("Pad", 2, 15), ("Cap", 5, 2),
+    ])
+    assert [r[1] for r in rows] == ["Pen", "Ink", "Pad", "Cap"] and t.subtotal_rows == [4]
+
+
+def test_spacer_column_takes_no_group_label_and_is_left_out(tmp_path):
+    names, rows, _ = _sheet(tmp_path, [
+        (None, "2023", None, None, "2024", None),
+        ("Item", "Q1", "Q2", None, "Q1", "Q2"),
+        ("Sales", 1, 2, None, 3, 4), ("Costs", 5, 6, None, 7, 8), ("Tax", 9, 1, None, 2, 3),
+    ])
+    assert names == ["_row", "item", "c_2023_q1", "c_2023_q2", "c_2024_q1", "c_2024_q2"]
+    assert rows[0][1:] == ["Sales", 1, 2, 3, 4]
 
 
 def test_totals_are_checked_against_the_total_row(tmp_path):
@@ -199,3 +247,33 @@ def test_excel_tables_still_come_first(tmp_path):
     ws.auto_filter.ref = "A1:B3"
     con = _ir(tmp_path, wb)
     assert [r[0] for r in con.execute("SELECT source FROM tables")] == ["listobject"]
+
+
+def test_first_pair_of_a_label_value_list_is_not_its_header(tmp_path):
+    from sheetir.detect.llm_detect import without_data_header
+
+    wb = Workbook()
+    ws = wb.active
+    for r, row in enumerate([("Inputs", None), (None, None), ("Copper price (TWD/kg)", 285), ("Steel price (TWD/kg)", 32),
+                             ("Labor rate (TWD/h)", 650), ("Freight per unit (TWD)", 120)], start=1):
+        for c, v in enumerate(row, start=1):
+            if v is not None:
+                ws.cell(r, c, v)
+    years = wb.create_sheet("Years")
+    for row in [("Item", 2023, 2024), ("Sales", 10, 12), ("Costs", 4, 5), ("Tax", 1, 1)]:
+        years.append(row)
+    con = _ir(tmp_path, wb)
+
+    def proposed(sheet, rng, header):  # what the model returns for a block the rules found no table in
+        return TableSpec(table_id="llm_1", sheet=sheet, range=rng, header_rows=[header], confidence=0.75, source="llm")
+
+    grid = SheetGrid.load(con, "Sheet")
+    spec = without_data_header(grid, proposed("Sheet", "A3:B6", 3))
+    assert spec.header_rows == []
+    names, rows, t = to_clean_table(spec, grid, "t")
+    assert names == ["_row", "item", "value"]
+    assert [r[1:] for r in rows][:2] == [["Copper price (TWD/kg)", 285], ["Steel price (TWD/kg)", 32]]
+    assert t.columns[0].labels[0] == "Copper price (TWD/kg)" and len(t.columns[0].labels) == 4
+
+    kept = without_data_header(SheetGrid.load(con, "Years"), proposed("Years", "A1:C4", 1))
+    assert kept.header_rows == [1]  # labels and years over figures: a header

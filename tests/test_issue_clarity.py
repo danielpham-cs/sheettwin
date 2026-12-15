@@ -79,6 +79,43 @@ def test_a_formula_reading_another_row_is_found_and_fixed(tmp_path):
     assert e["fix"] == "Point it at S!B6 instead of S!B3."
 
 
+def depreciation(ws):
+    """capbudg's schedule, years across: each year's depreciation reads row 38 (in service) of its own column, and G61
+    was copied with F38 left in. Column G reads column F on its own rows (G23 = F23+1, G60 = (F60-F61)*G38), which is
+    no reason to point G61 at F61."""
+    ws["B4"], ws["C4"], ws["B6"], ws["C6"], ws["B8"], ws["C8"] = "Cost", 1000, "Life", 4, "Straight line", 1
+    for r, label in ((23, "Year"), (25, "Units"), (26, "Revenue"), (38, "In service"), (60, "Book value"),
+                     (61, "Depreciation"), (62, "Ending")):
+        ws[f"B{r}"] = label
+    ws["C23"], ws["C25"], ws["C60"] = 1, 100, "=C4"
+    for c in "CDEFGH":
+        p = chr(ord(c) - 1)
+        if c != "C":
+            ws[f"{c}23"], ws[f"{c}25"], ws[f"{c}60"] = f"={p}23+1", f"={p}25*1.05", f"=({p}60-{p}61)*{c}38"
+        ws[f"{c}26"] = f"={c}25*9"
+        ws[f"{c}38"] = f"=IF({c}23>C6,0,1)"
+        ws[f"{c}61"] = f"=IF(C8=1,(C4/C6)*{c}38,C4*0.5*{c}38)"
+        ws[f"{c}62"] = f"={c}60-{c}61"
+    ws["G61"] = "=IF(C8=1,(C4/C6)*F38,C4*0.5*G38)"
+
+
+def test_a_formula_reading_another_column_is_found_and_fixed(tmp_path):
+    con, db, src = _book(tmp_path, depreciation)
+    issues = _issues(con)
+    assert [(c, k) for c, k in issues if k.endswith("_mismatch")] == [("S!G61", "col_mismatch")]
+    severity, detail = issues[("S!G61", "col_mismatch")]
+    assert severity == "high" and detail == ("reads S!F38 from column F; the other formulas of row 61 written like it "
+                                             "read row 38 in their own column (S!G38 here)")
+    rec = next(i for i in fixes.recommend(db, src)["issues"] if i["kind"] == "col_mismatch")["recommendation"]
+    assert rec["type"] == "own_column" and rec["params"] == {"from": "S!F38", "to": "S!G38"}
+    assert rec["edits"] == {"S!G61": "=IF(C8=1,(C4/C6)*G38,C4*0.5*G38)"}
+    e = Explainer(con).explain({"cell": "S!G61", "kind": "col_mismatch", "detail": detail}, "en")
+    assert "reads S!F38" in e["text"] and "from column F" in e["text"] and "S!G38" in e["text"]
+    assert e["fix"] == "Point it at S!G38 instead of S!F38."
+    zh = Explainer(con).explain({"cell": "S!G61", "kind": "col_mismatch", "detail": detail}, "zh")
+    assert "F 欄的 S!F38" in zh["text"] and zh["fix"] == "把 S!F38 改成 S!G38。"
+
+
 def test_a_column_that_mixes_formulas_gets_no_copy_the_column_fix(tmp_path):
     def fill(ws):
         ws.append(["Item", "Qty", "Cost"])

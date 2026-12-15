@@ -94,6 +94,21 @@ def _is_text(c: RawCell | None) -> bool:
     return c is not None and c.vtype == "text"
 
 
+def _find_total(at, sheet, header, end, run, gaps, refs_of) -> int | None:
+    """The body's total row: its last row, or one of the two rows before it when only stray cells follow it (a check
+    figure under the total, a lone note). Those rows are then no part of the table."""
+    def stray(r):
+        filled = sum(at(sheet, r, c) is not None for c in run)
+        return filled <= 1 or filled * 3 < len(run)
+
+    for r in range(end, max(end - 3, header + 1), -1):
+        if r < end and not stray(r + 1):
+            return None
+        if r not in gaps and _is_total_row(at, sheet, r, header + 1, run[0], run[-1], refs_of):
+            return r
+    return None
+
+
 def _is_total_row(at, sheet, row, t_start, c1, c2, refs_of) -> bool:
     for col in range(c1, c2 + 1):
         c = at(sheet, row, col)
@@ -146,6 +161,14 @@ def _header_capable(c: RawCell | None, col: int, years: set[int]) -> bool:
     return is_label(c, col, years) or (c.vtype in ("number", "formula") and bool(c.style & HEADER_MARKS))
 
 
+def _labels_next(grid: Grid, sheet: str, row: int, col: int) -> bool:
+    """Text ending in '=' or ':' with one value right after it and nothing beyond ('NPV =' | 47,928): the label of
+    that value, which starts no header run."""
+    c, nxt = grid.at(sheet, row, col), grid.at(sheet, row, col + 1)
+    return (_is_text(c) and str(c.value).rstrip().endswith(("=", ":", "：")) and is_value(nxt)
+            and grid.at(sheet, row, col + 2) is None)
+
+
 def header_candidates(grid: Grid, sheet: str, claimed: set[CellKey] = frozenset()):
     """(row, columns) of every run of two or more adjacent, unclaimed header-like cells."""
     rows = grid.row_cols.get(sheet, {})
@@ -156,7 +179,7 @@ def header_candidates(grid: Grid, sheet: str, claimed: set[CellKey] = frozenset(
         for col in cols:
             c = grid.at(sheet, row, col)
             ok = (_header_capable(c, col, years) and (sheet, row, col) not in claimed
-                  and (c.sheet, c.row, c.col) not in grid.pointed_at)
+                  and (c.sheet, c.row, c.col) not in grid.pointed_at and not _labels_next(grid, sheet, row, col))
             if ok and run and col == run[-1] + 1:
                 run.append(col)
             else:
@@ -167,20 +190,33 @@ def header_candidates(grid: Grid, sheet: str, claimed: set[CellKey] = frozenset(
             yield row, run
 
 
-def _header_score(grid: Grid, scorer, sheet, row, run) -> float | None:
+def _header_score(grid: Grid, scorer, sheet, row, run, found: dict | None = None) -> float | None:
     """Score of `row` as the header of the columns in `run`, or None if it cannot be one.
 
     When label-only rows sit between the run and its first values, and the last of them is a
-    header in its own right, that lower row is the header (this one at most a group label above it).
+    header in its own right, that lower row is the header (this one at most a group label above it:
+    years over 'Q1 | Q2 | Q3 | Q4'). A blank row may part that lower row from the values when its labels
+    all differ; a row that repeats one label ('$m | $m') is a line of units then, and `row` stays the header.
+    `found` learns the lower row's score over these columns: (sheet, lower row, column) -> score.
+
+    A row that got such a score keeps it when its own, wider run scores less or has too little under it
+    (columns filled every other row): it was already taken for the header, and the row above gave way to it.
     """
     f = header_features(grid, sheet, row, run)
+    earlier = max((found[(sheet, row, c)] for c in run if (sheet, row, c) in found), default=None) if found else None
     if f is None:
-        return None
+        return earlier
     if f["dist_values"] > 1:
-        own = header_features(grid, sheet, row + int(f["dist_values"]) - 1, run, lookahead=False)
-        if own is not None and scorer.header(own) >= scorer.threshold:
-            return None
-    return scorer.header(f)
+        first = row + int(f["dist_values"])
+        lower = next((r for r in range(first - 1, row, -1) if any(grid.at(sheet, r, c) is not None for c in run)), None)
+        if lower is not None:
+            apart = lower < first - 1
+            own = header_features(grid, sheet, lower, run, lookahead=apart)
+            if own is not None and scorer.header(own) >= scorer.threshold and (own["unique"] or not apart):
+                if found is not None:
+                    found.update({(sheet, lower, c): scorer.header(own) for c in run})
+                return None
+    return max(scorer.header(f), earlier or 0.0)
 
 
 def _row_classes(row: list[RawCell | None]) -> list[str | None]:
@@ -269,19 +305,21 @@ def detect_tables(raw: RawWorkbook, refs_of: dict[CellKey, list],
     for sheet in raw.sheets:
         if sheet in user_tables:
             continue
+        found: dict = {}  # (sheet, header row, column) -> its score when a row above gave way to it
         for row, run in header_candidates(grid, sheet, claimed):
             if any((sheet, row, c) in claimed for c in run):
                 continue
-            score = _header_score(grid, scorer, sheet, row, run)
+            score = _header_score(grid, scorer, sheet, row, run, found)
             if score is None or score < scorer.threshold:
                 continue
             end, gaps = _extend_body(at, sheet, row, run, claimed)
             if end - row - len(gaps) < 2:  # a single row under labels is a label/value pair, not a table
                 continue
-            total = None
-            if end > row + 1 and _is_total_row(at, sheet, end, row + 1, run[0], run[-1], refs_of):
-                total, end = end, end - 1
-                if end in gaps:
+            total = _find_total(at, sheet, row, end, run, gaps, refs_of) if end > row + 1 else None
+            if total is not None:
+                end = total - 1
+                gaps = [g for g in gaps if g <= end]
+                while end in gaps:
                     gaps.remove(end)
                     end -= 1
             data_rows = [r for r in range(row + 1, end + 1) if r not in gaps]
@@ -290,8 +328,13 @@ def detect_tables(raw: RawWorkbook, refs_of: dict[CellKey, list],
             claim(Table(len(tables) + 1, sheet, "", "detected", row, row + 1, end, c1, run[-1],
                         total_row=total, header_top=top if top < row else None, gap_rows=gaps,
                         confidence=round(min(score, 1.0), 2)))
+        for t in _period_tables(grid, sheet, claimed):
+            t.table_id = len(tables) + 1
+            claim(t)
 
-    tables = _merge_side_by_side(tables)
+    tables = _drop_body_pieces(_merge_side_by_side(tables), at)
+    _join_spaced_columns(tables, grid)
+    _raise_headers(tables, grid, scorer)
     taken: set[str] = set()
     per_sheet = Counter(t.sheet for t in tables)
     for t in tables:
@@ -300,10 +343,90 @@ def detect_tables(raw: RawWorkbook, refs_of: dict[CellKey, list],
                 else split_label(t.sheet)[0])
         if t.source not in ("listobject", "named_range") and per_sheet[t.sheet] > 1 and t.header_row:
             first = at(t.sheet, t.header_row, t.c1)
+            if first is None and t.header_row > 1:  # an empty corner over the row labels: the title above, if any
+                first = next((c for c in (at(t.sheet, t.header_row - 1, k) for k in range(t.c1, t.c2 + 1))
+                              if _is_text(c)), None)
+            if first is not None and split_label(str(first.value))[0] == "unnamed":  # only a unit: '(NT$ million)'
+                first = next((c for c in (at(t.sheet, r, t.c1) for r in range(t.header_row - 1, t.top - 1, -1))
+                              if c is not None and split_label(str(c.value))[0] != "unnamed"), first)
             base = f"{base}_{split_label(str(first.value))[0]}" if first else base
         t.name = unique(base, taken)
         _describe_table(t, at)
     return tables
+
+
+_MIN_PERIODS = 4  # numbers in a row of period numbers (0 | 1 | 2 | 3 ...) that heads a table
+_STUB_REACH = 2   # columns left of the period numbers searched for the column of row labels
+
+
+def _period_run(grid: Grid, sheet: str, row: int, claimed) -> list[int]:
+    """Columns of the longest run of whole numbers counting up by one from 0 or 1 in adjacent cells of `row`
+    (0 | 1 | 2 | ... | 10): the periods of a projection. Formulas read them (=IF(C23>C6,0,1)), so the header
+    search, which takes a cell some formula points at for an input, does not see them."""
+    best: list[int] = []
+    for col in sorted(grid.row_cols.get(sheet, {}).get(row, ())):
+        c = grid.at(sheet, row, col)
+        v = c.value if c is not None and c.vtype == "number" and (sheet, row, col) not in claimed else None
+        if not isinstance(v, (int, float)) or isinstance(v, bool) or v != int(v):
+            continue
+        run = [col]
+        while True:
+            n = grid.at(sheet, row, run[-1] + 1)
+            if (n is None or n.vtype != "number" or n.value != v + len(run)
+                    or (sheet, row, run[-1] + 1) in claimed):
+                break
+            run.append(run[-1] + 1)
+        if v in (0, 1) and len(run) > len(best):
+            best = run
+    return best if len(best) >= _MIN_PERIODS else []
+
+
+def _period_tables(grid: Grid, sheet: str, claimed: set[CellKey]):
+    """Tables headed by a row of period numbers, with a column of line items on their left: a projection laid out
+    as a statement (years 0 to 10 across, 'Revenues', 'EBITDA', 'NATCF' down). The body is every row with a label
+    in that column, past up to _MAX_GAP_ROWS blank rows, and ends at the last one holding values under the
+    periods; rows labelled but empty under them (section headings) are gaps. Its first rows may fill only the
+    first period (the initial investment, in year 0), which leaves a header run nothing to score against."""
+    at = grid.at
+    for row in sorted(grid.row_cols.get(sheet, {})):
+        run = _period_run(grid, sheet, row, claimed)
+        if not run:
+            continue
+        stub = None
+        for col in range(run[0] - 1, max(0, run[0] - 1 - _STUB_REACH), -1):
+            below = [at(sheet, r, col) for r in range(row + 1, row + 1 + _MAX_GAP_ROWS + 1)]
+            if any(_is_text(c) for c in below):
+                stub = col
+                break
+            if any(c is not None for c in below):
+                break
+        if stub is None or at(sheet, row, stub) is not None:
+            continue
+        cols = range(stub, run[-1] + 1)
+        valued, gaps, r, blank = [], [], row + 1, 0
+        while blank <= _MAX_GAP_ROWS:
+            if any((sheet, r, c) in claimed for c in cols):
+                break
+            label = at(sheet, r, stub)
+            values = any(is_value(at(sheet, r, c)) for c in run)
+            if label is None:
+                if any(at(sheet, r, c) is not None for c in run):
+                    break  # values without a line item: another block
+                blank += 1
+            elif not _is_text(label):
+                break
+            else:
+                blank = 0
+                (valued if values else gaps).append(r)
+            r += 1
+        if len(valued) < 2:
+            continue
+        end = valued[-1]
+        gaps = [g for g in range(row + 1, end) if g not in valued]
+        if len(valued) * 2 < end - row:
+            continue
+        yield Table(0, sheet, "", "detected", row, row + 1, end, stub, run[-1], gap_rows=gaps, confidence=0.8)
+        claimed.update((sheet, rr, c) for rr in range(row, end + 1) for c in cols)
 
 
 def _declared_ranges(raw: RawWorkbook):
@@ -357,7 +480,8 @@ def _range_table(at, sheet, ref, source, name, conf, claimed, refs_of) -> Table 
 def _extend_body(at, sheet, row, run, claimed) -> tuple[int, list[int]]:
     """Last body row under the header at `row`. Up to _MAX_GAP_ROWS rows that are empty across
     the table's columns (blank rows, or section headings written only in a column to the left)
-    are skipped when the row after them continues the body (same label/value pattern per column)."""
+    are skipped when the row after them continues the body (same label/value pattern per column),
+    and so are blank rows between the header and the first body row."""
     def cells_at(r):
         return [at(sheet, r, c) for c in run]
 
@@ -365,6 +489,9 @@ def _extend_body(at, sheet, row, run, claimed) -> tuple[int, list[int]]:
         return any((sheet, r, c) in claimed for c in run)
 
     end, gaps = row + 1, []
+    first = next((r for r in range(row + 1, row + 2 + _MAX_GAP_ROWS) if any(c is not None for c in cells_at(r))), end)
+    if first > end and not taken(first):  # the header stands a blank row or two above its body
+        end, gaps = first, list(range(row + 1, first))
     body = [_row_classes(cells_at(end))]
     while True:
         nxt = cells_at(end + 1)
@@ -433,6 +560,90 @@ def _merge_side_by_side(tables: list[Table]) -> list[Table]:
     return out
 
 
+def _drop_body_pieces(tables: list[Table], at) -> list[Table]:
+    """Without the detected tables that lie inside another one and whose header row holds no text: a block whose
+    body broke off early (a stray cell in a blank row) leaves its lower part to be found again under a row of
+    underlined figures, and once the blocks are joined side by side that part lies inside the table it belongs to."""
+    def piece(t):
+        inside = any(o is not t and o.sheet == t.sheet and o.source == "detected" and o.top <= t.top
+                     and t.bottom <= o.bottom and o.c1 <= t.c1 and t.c2 <= o.c2 for o in tables)
+        return (inside and t.source == "detected" and t.header_row
+                and not any(_is_text(at(t.sheet, t.header_row, c)) for c in range(t.c1, t.c2 + 1)))
+
+    out = [t for t in tables if not piece(t)]
+    for i, t in enumerate(out, start=1):
+        t.table_id = i
+    return out
+
+
+_MIN_JOIN_FILL = 0.5  # share of the table's rows a column one spacer away must hold something on to belong to it
+
+
+def _join_spaced_columns(tables: list[Table], grid: Grid) -> None:
+    """Widen detected tables over headed columns that stand one empty spacer column away, which the header run that
+    started the table could not reach: a column on its own (a run needs two header cells side by side), or a block
+    too sparse to be found as a table (a year with only its first quarter reported). The columns must hold cells on
+    the table's rows and end where it ends.
+
+    Every table is widened to the left first, then to the right: across a spacer, a column of row labels belongs to
+    the values on its right, not to the table that ends on its left."""
+    at = grid.at
+    claimed = {(t.sheet, r, c) for t in tables for r in range(t.top, t.bottom + 1) for c in range(t.c1, t.c2 + 1)}
+
+    def free(t, col):
+        return col >= 1 and not any((t.sheet, r, col) in claimed for r in range(t.top, t.bottom + 1))
+
+    def spacer(t, col):
+        return free(t, col) and all(at(t.sheet, r, col) is None for r in range(t.top, t.bottom + 1))
+
+    def headed(t, col):
+        h = at(t.sheet, t.header_row, col)
+        return (h is not None and (h.sheet, h.row, h.col) not in grid.pointed_at
+                and _header_capable(h, col, year_cols(grid, t.sheet, t.header_row, [col])))
+
+    def block(t, col, step):
+        cols = []
+        while free(t, col) and headed(t, col):
+            cols.append(col)
+            col += step
+        rows = t.data_rows()
+        used = sum(any(at(t.sheet, r, c) is not None for c in cols) for r in rows)
+        longer = any(at(t.sheet, t.bottom + 1, c) is not None for c in cols)
+        return cols if cols and used >= _MIN_JOIN_FILL * len(rows) and not longer else []
+
+    def join(t, cols):
+        t.c1, t.c2 = min(t.c1, *cols), max(t.c2, *cols)
+        # a row that was blank across the table stays a gap when the new columns only label it (a section heading)
+        t.gap_rows = [g for g in t.gap_rows if all(c is None or _is_text(c) for c in (at(t.sheet, g, k) for k in cols))]
+        claimed.update((t.sheet, r, c) for r in range(t.top, t.bottom + 1) for c in range(t.c1, t.c2 + 1))
+
+    detected = [t for t in tables if t.source == "detected" and t.header_row]
+    for step in (-1, 1):
+        for t in detected:
+            while True:
+                edge = t.c1 if step < 0 else t.c2
+                cols = block(t, edge + 2 * step, step) if spacer(t, edge + step) else []
+                if not cols:
+                    break
+                join(t, cols)
+
+
+def _raise_headers(tables: list[Table], grid: Grid, scorer) -> None:
+    """Look again for group-label rows above each detected table's header, now over its full width. A table put
+    together from blocks side by side (one per year, each under a merged year label) shows only then that the row
+    above holds several labels: over a single block it is one merged cell, which could as well be a title."""
+    claimed = {(t.sheet, r, c): t.table_id for t in tables
+               for r in range(t.top, t.bottom + 1) for c in range(t.c1, t.c2 + 1)}
+    for t in tables:
+        if t.source != "detected" or not t.header_row:
+            continue
+        others = {ck for ck, tid in claimed.items() if tid != t.table_id and ck[0] == t.sheet}
+        top = _header_top(grid, scorer, t.sheet, t.top, list(range(t.c1, t.c2 + 1)), others)
+        if top < t.top:
+            t.header_top = top
+            claimed.update({(t.sheet, r, c): t.table_id for r in range(top, t.header_row) for c in range(t.c1, t.c2 + 1)})
+
+
 def _header_top(grid: Grid, scorer, sheet, row, cols, claimed) -> int:
     """Topmost row of a multi-row header: rows directly above `row` join the header while the scorer
     takes them for header rows (group labels, units, series metadata) rather than a title or other
@@ -452,15 +663,17 @@ def _header_text(t: Table, at, col: int) -> str | None:
     """Header of one column, with group labels above it joined: '2024 / Q1'."""
     if not t.header_row:
         return None
+    if all(at(t.sheet, r, col) is None for r in [t.header_row, *t.data_rows()]):
+        return None  # a spacer column: the group label on its left does not reach over it
     parts: list[str] = []
     for r in range(t.top, t.header_row + 1):
         c = at(t.sheet, r, col)
         if c is None and r < t.header_row:
-            # an unmerged group label spans rightwards until the next label in its row,
-            # but a cell merged down (e.g. the key column's header) does not span sideways
-            c = next((at(t.sheet, r, k) for k in range(col - 1, t.c1 - 1, -1)
-                      if at(t.sheet, r, k) is not None), None)
-            if c is not None and c.row != r:
+            # an unmerged group label spans rightwards until the next label in its row; a merged cell covers
+            # the columns it was merged over and no more (nor does one merged down, e.g. the key column's header)
+            k = next((k for k in range(col - 1, t.c1 - 1, -1) if at(t.sheet, r, k) is not None), None)
+            c = at(t.sheet, r, k) if k else None
+            if c is not None and (c.row, c.col) != (r, k):
                 c = None
         if c is not None and c.value is not None:
             text = str(c.value)
@@ -487,6 +700,23 @@ def _describe_table(t: Table, at) -> None:
         fmts = Counter(c.number_format for c in present)
         t.fields.append(Field(col, header, unique(name, taken), unit, kind, key,
                               fmts.most_common(1)[0][0] if fmts else None))
+    if t.key_col is None:
+        t.key_col = _label_col(t, at)
+
+
+def _label_col(t: Table, at) -> int | None:
+    """The first column when it names the rows without being a strict key: text labels on at least half the rows,
+    nearly all different (a statement's line items, where a blank row or a repeated 'Others' is normal), next to
+    columns that hold values. Cells are then named after their row's label instead of its position."""
+    rows = t.data_rows()
+    labels = [str(c.value).strip() for c in (at(t.sheet, r, t.c1) for r in rows) if c is not None]
+    first = [at(t.sheet, r, t.c1) for r in rows]
+    if len(rows) < 3 or t.c2 == t.c1 or not all(c is None or _is_text(c) for c in first):
+        return None
+    if len(labels) * 2 < len(rows) or len(set(labels)) < 0.8 * len(labels):
+        return None
+    valued = any(c is not None and not _is_text(c) for r in rows for c in (at(t.sheet, r, k) for k in range(t.c1 + 1, t.c2 + 1)))
+    return t.c1 if valued else None
 
 
 def assign_field_keys(t: Table, keys: dict[CellKey, str]) -> None:
@@ -503,11 +733,16 @@ def assign_field_keys(t: Table, keys: dict[CellKey, str]) -> None:
 STRONG_PATTERN = 2 / 3
 
 
-def field_anomalies(t: Table, cells: dict[CellKey, RawCell], keys: dict[CellKey, str]):
+def field_anomalies(t: Table, cells: dict[CellKey, RawCell], keys: dict[CellKey, str],
+                    refs_of: dict[CellKey, list] | None = None):
     """Cells in a derived column that break the column's pattern. Yields (cell, kind, detail, strong), `strong` when
-    the column follows its pattern closely (STRONG_PATTERN). A column whose most common formula is not even a majority
-    has no pattern for a formula to break or an empty cell to miss; text in a computed column is a label (a
-    sub-heading, a note), not a value typed over a formula."""
+    the column follows its pattern closely (STRONG_PATTERN).
+
+    Not reported: anything in a column whose most common formula is not even a majority (no pattern to break or to
+    miss); text in a computed column (a sub-heading, a note); a formula that differs from its column but is the one
+    its row holds (_follows_row: a line computed across the table). With `refs_of` (each formula's references) also:
+    a formula that adds up the rows above it (_adds_rows_above: a subtotal), an empty cell whose formula would have
+    nothing to compute (_reads_nothing), and a constant that the column's formula reads (_feeds_column: its input)."""
     for f in t.fields:
         if f.kind != "derived" or f.key is None:
             continue
@@ -516,15 +751,67 @@ def field_anomalies(t: Table, cells: dict[CellKey, RawCell], keys: dict[CellKey,
             ck = (t.sheet, r, f.col)
             c = cells.get(ck)
             if c is None:
-                if patterned:
+                if patterned and not (refs_of and _reads_nothing(t, f, r, cells, keys, refs_of)):
                     yield ck, "missing_formula", f"column '{f.header}' expects {f.key}", strong
             elif c.vtype == "text":
                 continue
             elif c.vtype != "formula":
+                if refs_of and _feeds_column(t, f, ck, keys, refs_of):
+                    continue
                 yield (ck, "hardcoded_in_formula_column", f"constant {c.value!r} where column '{f.header}' computes "
                        f"{f.key}", strong)
-            elif keys[ck] != f.key and patterned:
+            elif (keys[ck] != f.key and patterned and not _follows_row(t, keys, ck)
+                  and not (refs_of and _adds_rows_above(ck, refs_of))):
                 yield ck, "inconsistent_formula", f"{keys[ck]} differs from column pattern {f.key}", strong
+
+
+_MAX_READ = 500  # cells looked at to decide that a formula would read nothing
+
+
+def _feeds_column(t: Table, f: Field, ck: CellKey, keys, refs_of) -> bool:
+    """Whether the column's first formula reads this cell by itself: a rate written at the top of the column it
+    applies to, the opening figure of a running balance. It is the column's input, not a value typed over a result."""
+    model = next(((t.sheet, r, f.col) for r in t.data_rows() if keys.get((t.sheet, r, f.col)) == f.key), None)
+    return any(ref.is_cell and (ref.sheet or t.sheet, ref.r1, ref.c1) == ck for ref, _ in refs_of.get(model) or ())
+
+
+def _reads_nothing(t: Table, f: Field, row: int, cells, keys, refs_of) -> bool:
+    """Whether the column's formula, written on `row`, would have nothing to compute: the cells of its own row that
+    it reads are all empty (a spacer line, a year's total on a line with no figures for that year); for a formula
+    that reads nothing on its own row, every cell it reads is. Its absence is then no omission."""
+    model = next(((t.sheet, r, f.col) for r in t.data_rows() if keys.get((t.sheet, r, f.col)) == f.key), None)
+    refs = refs_of.get(model) if model else None
+    if not refs:
+        return False
+    rels = [ref.relativize(model[1], model[2]) for ref, _ in refs]
+    own = [rel for rel in rels if not rel.ar1 and not rel.ar2 and rel.r1 == rel.r2 == 0]
+    seen = 0
+    for rel in own or rels:
+        there = rel.absolutize(row, f.col)
+        if None in (there.r1, there.c1, there.r2, there.c2):
+            return False  # a whole column or row
+        for r in range(there.r1, there.r2 + 1):
+            for c in range(there.c1, there.c2 + 1):
+                seen += 1
+                if seen > _MAX_READ or (there.sheet or t.sheet, r, c) in cells:
+                    return False
+    return True
+
+
+def _adds_rows_above(ck: CellKey, refs_of) -> bool:
+    """Whether the formula reads a range of its own column above it (=SUM(E4:E91) in E92): a subtotal line, which
+    is meant to differ from the rows it adds up."""
+    sheet, row, col = ck
+    return any(ref.sheet in (None, sheet) and ref.c1 == ref.c2 == col and ref.r1 is not None and ref.r1 < ref.r2 < row
+               for ref, _ in refs_of.get(ck) or ())
+
+
+def _follows_row(t: Table, keys: dict[CellKey, str], ck: CellKey) -> bool:
+    """Whether the formula is the one at least two other cells of its row hold (the same in R1C1): it was filled
+    across, as a subtotal line is in a statement with one column per period, and is no break in a column filled
+    down. A formula written wrong in one cell matches neither its column nor its row."""
+    sheet, row, col = ck
+    return sum(keys.get((sheet, row, c)) == keys[ck] for c in range(t.c1, t.c2 + 1) if c != col) >= 2
 
 
 def classify_roles(cells: dict[CellKey, RawCell], referenced: set[CellKey]) -> dict[CellKey, str]:

@@ -122,7 +122,7 @@ def llm_detect(grid: SheetGrid, region: tuple[int, int, int, int], hint: TableSp
             if errs:
                 errors += [f"table {i} ({f.range}): {e}" for e in errs]
             else:
-                specs.append(spec)
+                specs.append(without_data_header(grid, spec))
         if not errors:
             return specs
         messages = messages + [
@@ -130,6 +130,34 @@ def llm_detect(grid: SheetGrid, region: tuple[int, int, int, int], hint: TableSp
             {"role": "user", "content": "These tables are invalid:\n- " + "\n- ".join(errors) +
                                         "\nReturn the corrected list of tables for the region."}]
     return None
+
+
+def _number(x) -> bool:
+    return x is not None and x.vtype != "text" and isinstance(x.value, (int, float)) and not isinstance(x.value, bool)
+
+
+def without_data_header(grid: SheetGrid, spec: TableSpec) -> TableSpec:
+    """The spec with no header when its one header row is typed like the rows under it: a number over a column of
+    numbers beside text over a column of text. That is the first pair of a 'label | value' list (Copper price | 285
+    over Steel price | 32), which the model tends to read as a header; taken as one, the pair is lost as a row and
+    its value becomes a column name. A row of years over figures is a header and stays."""
+    if len(spec.header_rows) != 1:
+        return spec
+    c1, _, c2, r2 = spec.bounds
+    h = spec.header_rows[0]
+    body = [r for r in range(h + 1, r2 + 1) if r not in spec.note_rows]  # a total row is typed like the rows it adds up
+    numbers = 0
+    for c in range(c1, c2 + 1):
+        head, below = grid.own(h, c), [x for r in body if (x := grid.own(r, c)) is not None]
+        if head is None or not below:
+            continue
+        if _number(head) != (sum(_number(x) for x in below) * 2 > len(below)):
+            return spec  # a label over numbers, or a number over labels: a header
+        if _number(head):
+            if float(head.value).is_integer() and 1900 <= head.value <= 2100:
+                return spec
+            numbers += 1
+    return spec.model_copy(update={"header_rows": []}) if numbers else spec
 
 
 def uncovered_blocks(grid: SheetGrid, specs: list[TableSpec], min_rows: int = 3, min_cols: int = 2):

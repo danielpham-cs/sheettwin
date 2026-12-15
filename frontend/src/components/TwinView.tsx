@@ -410,6 +410,9 @@ function VerifyTab({ workbookId, onOpenCell }: { workbookId: string; onOpenCell:
           ) : (
             <p className="mt-2 text-xs text-zinc-400">{v1?.status === "no_baseline" ? s.noBaseline : v1?.summary ?? "—"}</p>
           )}
+          {v1?.isolated && (v1.cells ?? 0) > (v1.with_baseline ?? 0) && (
+            <p className="mt-2 text-xs text-zinc-400">{s.notSaved((v1.cells ?? 0) - (v1.with_baseline ?? 0))}</p>
+          )}
           <p className="mt-2 text-[11px] leading-relaxed text-zinc-500">{s.v1Help}</p>
         </div>
         <div className={card} title={s.v2Help}>

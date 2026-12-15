@@ -10,6 +10,8 @@ from openpyxl.workbook.defined_name import DefinedName
 from sheetir import build_ir, xl
 from sheetir.cli import main
 from sheetir.convert import _write_cached
+from sheetir.fixes import apply, stale_after
+from sheetir.refs import addr
 from sheetir.sample import make_quotation
 from sheetir.transpile import _Names, load_twin, module_source, translate_formula
 from sheetir.twin import check, export_module, stored
@@ -144,6 +146,32 @@ def test_v1_points_at_the_cell_that_differs(tmp_path):
     iso = [m for m in r["v1"]["mismatches"] if m["mode"] == "isolated"]
     assert [m["cell"] for m in iso] == ["Calc!D8"]
     assert iso[0]["expected"] == "99.0" and iso[0]["got"] == "12.17"
+
+
+def test_a_version_written_by_an_edit_still_verifies(db, tmp_path):
+    """An edit made in SheetTwin takes away the results Excel saved for the formulas that read the edited cell: they
+    are not the workbook's values any more. V1 compares the others and passes; left in, they fail the check."""
+    book = tmp_path / "calc.xlsx"
+    edits = {"Calc!C2": "8"}  # kg of the first row
+    stale = {f"Calc!{a}" for a in ("D2", "E2", "D5", "D6", "D7", "D8", "D9")}  # D7 through E2, D8 through D5
+    assert stale_after(db, edits) == stale
+
+    kept = tmp_path / "kept.xlsx"
+    kept.write_bytes(apply(book, edits))
+    build_ir(kept, tmp_path / "kept.db", verify=False)
+    assert check(tmp_path / "kept.db", kept)["status"] == "failed"
+
+    new = tmp_path / "new.xlsx"
+    new.write_bytes(apply(book, edits, db))
+    build_ir(new, tmp_path / "new.db", verify=False)
+    r = check(tmp_path / "new.db", new)
+    assert r["status"] == "verified" and r["v2"]["status"] == "passed"
+    assert (r["v1"]["cells"], r["v1"]["with_baseline"]) == (16, 16 - len(stale))
+    assert r["v1"]["isolated"] == r["v1"]["end_to_end"] == {"checked": 9, "passed": 9}
+    assert "7 more have no value saved by Excel" in r["v1"]["summary"]
+    twin = load_twin(tmp_path / "new.db")
+    assert twin.model().c("Calc", 5, 4) == 8 * 2 * 2 + 10.5  # D5 with the new input
+    assert {addr(*ck) for ck, v in twin.baseline.items() if v is None} == stale
 
 
 def test_without_saved_values_v1_has_nothing_to_compare(tmp_path):

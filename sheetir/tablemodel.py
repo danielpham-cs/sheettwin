@@ -107,6 +107,7 @@ def row_features(grid: Grid, sheet: str, row: int, cols: list[int], first: int |
     covered = [grid.cover.get((sheet, row, c)) for c in cols]
     stub_free = heads[1:] if heads and heads[0] is None else heads
     occupied = grid.row_cols.get(sheet, {}).get(row, set())
+    worded = [(h, b) for h, b in zip(heads, nxt) if h is not None and str(h.value).strip()]
     return {
         "n_cols_log": math.log1p(n),
         "fill": len(present) / n,
@@ -131,6 +132,9 @@ def row_features(grid: Grid, sheet: str, row: int, cols: list[int], first: int |
         "sparse": float(bool(heads) and heads[0] is None and len(present) > 0
                         and all(heads[i + 1] is None for i, h in enumerate(heads[:-1]) if h is not None)),
         "dense": sum(h is not None for h in stub_free) / max(len(stub_free), 1),
+        "stacked": float(bool(heads) and heads[0] is None and len(worded) >= 2
+                         and all(h.vtype == "text" for h in present)
+                         and all(b is not None and b.vtype == "text" for _, b in worded)),
         "stub_empty": float(bool(heads) and heads[0] is None),
         "mean_len": min(sum(len(t) for t in texts) / max(len(texts), 1), 100) / 100,
         "digit_text": sum(any(ch.isdigit() for ch in t) for t in texts) / max(len(texts), 1),
@@ -199,12 +203,13 @@ class HandScorer:
 
     def block(self, f: dict[str, float]) -> bool:
         """Group labels: two or more labels within the columns, merged across, merged down into the
-        row below, sparse (spanning the blanks to their right), or dense (series metadata)."""
+        row below, sparse (spanning the blanks to their right), stacked (each the first line of the label
+        right under it: 'Amount' over 'in Dispute'), or dense (series metadata)."""
         if f["n_distinct_log"] < math.log1p(2) or f["other_types"] > 0 or f["pointed"] > 0:
             return False
         if f["wider_left"] or f["wider_right"]:
             return False  # the row is wider than the table, so it is something else
-        return bool(f["merged_across"] or f["merged_down"] or f["sparse"] or f["dense"] >= 0.8)
+        return bool(f["merged_across"] or f["merged_down"] or f["sparse"] or f["stacked"] or f["dense"] >= 0.8)
 
 
 class TreeModel:

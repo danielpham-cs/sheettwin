@@ -58,7 +58,7 @@ export type IssueEntry = {
   grid?: IssueGridData | null;
 };
 export type IssueExplanation = { title: string; text: string; fix: string | null; impact: string | null };
-export type GridMark = "bad" | "ok" | "ref_bad" | "ref_good" | "warn";
+export type GridMark = "bad" | "ok" | "ok_row" | "ref_bad" | "ref_good" | "warn";
 export type IssueGridData = {
   sheet: string;
   focus: string; // A1 of the issue's cell

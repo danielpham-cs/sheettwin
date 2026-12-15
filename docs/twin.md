@@ -57,6 +57,12 @@ mismatch points at that cell's group), and *end to end*, where the whole workboo
 file last saved by Excel; one written by another program has no saved values (`no_baseline`), and V2 is then the only
 check.
 
+A version SheetTwin writes itself (an applied fix, an approved correction, a typed edit) keeps Excel's saved values
+only where they still hold: the saved results of every formula that reads an edited cell, directly or through other
+formulas or ranges, are removed from the file (`fixes.stale_after`), and Excel recomputes them when it opens it. V1
+then compares the formulas that still have a saved value, and its summary says how many have none. Without this, the
+new formulas would be compared with results of the old inputs and the check would fail on a correct twin.
+
 **V2, against an independent engine** (L2 differential testing). The twin and [pycel](https://github.com/dgorissen/pycel)
 compute the same cells on the file's own inputs and on random scenarios (`--scenarios`, default 10; `--seed`). Each
 scenario changes 30% of the inputs (up to 50): within the cell's data-validation rule when it has one, a lookup key
