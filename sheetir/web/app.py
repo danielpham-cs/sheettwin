@@ -1233,7 +1233,7 @@ def _project_chat(pid: str, req: ProjectChatRequest, on_step=None,
     asked = _standalone(question, history or [], get_llm())
     if asked != question:
         req = req.model_copy(update={"message": asked})
-    context, used = knowledge.context_for(data_dir(), pid, req.message)
+    context, used = knowledge.context_for(data_dir(), pid, req.message, get_llm())
     res = _project_answer(pid, req, on_step, context)
     if used and res.get("source") in ("llm", "agent"):  # the rules read none of it
         res["knowledge"] = used
@@ -1321,6 +1321,20 @@ def project_doc_text(pid: str, doc_id: str):
     """The text extracted from a document, as the language model reads it."""
     with _doc_errors():
         return {"text": knowledge.text(data_dir(), pid, doc_id)}
+
+
+DOC_TYPES = {".pdf": "application/pdf", ".md": "text/markdown; charset=utf-8", ".markdown": "text/markdown; charset=utf-8",
+             ".txt": "text/plain; charset=utf-8",
+             ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"}
+
+
+@app.get("/api/projects/{pid}/docs/{doc_id}/file")
+def project_doc_file(pid: str, doc_id: str):
+    """The document as it was added, shown inline: the chat opens a PDF at a cited page with #page=N."""
+    with _doc_errors():
+        p, meta = knowledge.file(data_dir(), pid, doc_id)
+    return FileResponse(p, media_type=DOC_TYPES.get(p.suffix.lower(), "application/octet-stream"),
+                        headers={"Content-Disposition": f"inline; filename*=UTF-8''{quote(meta['name'])}"})
 
 
 @app.delete("/api/projects/{pid}/docs/{doc_id}")
