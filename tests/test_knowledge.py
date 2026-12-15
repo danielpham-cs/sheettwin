@@ -249,3 +249,19 @@ def test_the_document_file_is_served_inline(client):
     r = client.get(f"/api/projects/{pid}/docs/{doc['id']}/file")
     assert r.status_code == 200 and r.headers["content-type"] == "application/pdf"
     assert r.headers["content-disposition"].startswith("inline") and r.content.startswith(b"%PDF")
+
+
+def test_a_missing_pdf_library_says_how_to_install_it(monkeypatch):
+    import builtins
+
+    real = builtins.__import__
+
+    def no_pdfium(name, *a, **k):
+        if name == "pypdfium2":
+            raise ImportError("No module named 'pypdfium2'")
+        return real(name, *a, **k)
+
+    monkeypatch.setattr(builtins, "__import__", no_pdfium)
+    with pytest.raises(knowledge.DocError) as e:
+        knowledge.extract("spec.pdf", _pdf("x"))
+    assert e.value.kind == "missing_dependency" and "uv sync" in str(e.value)

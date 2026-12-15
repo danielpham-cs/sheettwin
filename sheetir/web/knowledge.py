@@ -90,8 +90,11 @@ def _docx(data: bytes) -> str:
 
 def pdf_pages(data: bytes) -> list[str]:
     """The text of each page, read with PDFium (pypdf splits words that are kerned apart: "T able 5", "P art 1")."""
-    import pypdfium2 as pdfium
-
+    try:
+        import pypdfium2 as pdfium
+    except ImportError as e:  # an environment made before the dependency was added: say how to fix it
+        raise DocError(500, "missing_dependency", "PDF support (pypdfium2) is not installed: run `uv sync` "
+                       "(or .venv\\Scripts\\uv sync --inexact) and restart sheetir serve") from e
     try:
         pdf = pdfium.PdfDocument(data)
     except pdfium.PdfiumError as e:
