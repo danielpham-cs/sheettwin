@@ -12,7 +12,7 @@ import {
   Bar, BarChart, CartesianGrid, Cell, Legend, Line, LineChart, Pie, PieChart, ResponsiveContainer, Scatter, ScatterChart,
   Tooltip, XAxis, YAxis,
 } from "recharts";
-import type { AgentChart, AgentStep, ChatMessage, LlmStatus, Project, Provenance, Summary, Workbook } from "@/lib/api";
+import { api, type AgentChart, type AgentStep, type ChatMessage, type LlmStatus, type Project, type Provenance, type Summary, type Workbook } from "@/lib/api";
 import type { ChatControls } from "@/components/ChatList";
 import { ProjectBadge, projectName } from "@/components/ProjectMenu";
 import { StatusBadge } from "@/components/ParseStatus";
@@ -392,9 +392,11 @@ type Props = {
   onShowReport: () => void;
   /** Open a history record an answer made (an analysis S12, or a correction C13 to approve) in the twin view. */
   onOpenRecord?: (ref: string) => void;
+  /** Starting questions in place of the workbook ones (a dataset has its own). */
+  suggestions?: { title: string; prompt: string }[];
 };
 
-export function Chat({ summary, messages, pending, busy = false, conversation, liveSteps = [], llm, onSend, onNewData, onShowGraph, onOpenSource, onNavigate, onShowReport, onOpenRecord, context, knowledge }: Props) {
+export function Chat({ summary, messages, pending, busy = false, conversation, liveSteps = [], llm, onSend, onNewData, onShowGraph, onOpenSource, onNavigate, onShowReport, onOpenRecord, context, knowledge, suggestions }: Props) {
   const { t } = useI18n();
   const [draft, setDraft] = useState("");
   const scroller = useRef<HTMLDivElement>(null);
@@ -513,7 +515,7 @@ export function Chat({ summary, messages, pending, busy = false, conversation, l
               <p className="mt-3 max-w-xl text-sm leading-relaxed text-zinc-400">{t.chat.about.desc}</p>
               {summary ? (
                 <div className="mt-6 grid w-full grid-cols-1 gap-3 sm:grid-cols-2">
-                  {t.chat.suggestions.map(({ title, prompt }, i) => {
+                  {(suggestions ?? t.chat.suggestions).map(({ title, prompt }, i) => {
                     const Icon = SUGGESTION_ICONS[i];
                     return (
                     <motion.button
@@ -635,10 +637,18 @@ export function Chat({ summary, messages, pending, busy = false, conversation, l
                           <p className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-zinc-500">
                             <BookOpen className="size-3.5 text-blue-300" />{t.knowledge.used}
                             {m.meta.knowledge.map((d) => (
-                              <button key={d.id} onClick={knowledge?.onOpen}
-                                className="rounded-md border border-blue-400/20 bg-blue-500/[0.07] px-1.5 py-0.5 text-blue-200 hover:bg-blue-500/15">
-                                {d.name}{d.whole ? "" : ` (${t.knowledge.excerpt})`}
-                              </button>
+                              <span key={d.id} className="inline-flex flex-wrap items-center gap-1">
+                                <button onClick={knowledge?.onOpen}
+                                  className="rounded-md border border-blue-400/20 bg-blue-500/[0.07] px-1.5 py-0.5 text-blue-200 hover:bg-blue-500/15">
+                                  {d.name}{d.whole ? "" : ` (${t.knowledge.excerpt})`}
+                                </button>
+                                {/* The pages the passages came from: each opens the document there */}
+                                {context && (d.pages ?? []).slice(0, 8).map((p) => (
+                                  <a key={p} href={api.docFileUrl(context.project.id, d.id, p)} target="_blank" rel="noreferrer"
+                                    title={t.knowledge.openPage(d.name, p)}
+                                    className="rounded-md border border-blue-400/15 px-1.5 py-0.5 tabular-nums text-blue-200/90 hover:bg-blue-500/15">p.{p}</a>
+                                ))}
+                              </span>
                             ))}
                           </p>
                         )}

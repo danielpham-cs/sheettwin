@@ -1,7 +1,7 @@
 "use client";
 
 import {
-  BookOpen, ChartNoAxesCombined, ChevronRight, Database, FilePlus2, FileSpreadsheet, FolderInput, FolderOutput, GitBranch, Grid3x3, Languages,
+  BookOpen, ChartNoAxesCombined, ChevronRight, Database, FilePlus2, TableProperties, FileSpreadsheet, FolderInput, FolderOutput, GitBranch, Grid3x3, Languages,
   MessageSquareText, Moon, Plus, Sun, Search, Trash2,
 } from "lucide-react";
 import type { AnalysisTab } from "@/components/AnalysisView";
@@ -69,21 +69,25 @@ type Props = ProjectControls & {
   pending?: number;
   /** The project's conversations: in the chat view, listed beside its files. */
   chats?: ChatControls;
+  /** The file on screen is a dataset: the structure button opens its overview, workbook-only views are dimmed. */
+  datasetActive?: boolean;
 };
 
 // On short screens the rail drops its text labels so every button still fits.
 const SHORT_SCREEN_HIDE = "[@media(max-height:680px)]:hidden";
 
 function RailButton({
-  label, short, active, onClick, children, accent, badge,
-}: { label: string; short?: string; active?: boolean; onClick: () => void; children: React.ReactNode; accent?: boolean; badge?: number }) {
+  label, short, active, onClick, children, accent, badge, muted,
+}: { label: string; short?: string; active?: boolean; onClick: () => void; children: React.ReactNode; accent?: boolean; badge?: number; muted?: boolean }) {
   return (
     <button
       onClick={onClick}
       aria-label={label}
+      title={muted ? label : undefined}
       aria-current={active ? "page" : undefined}
       className={`group relative flex shrink-0 flex-col items-center justify-center gap-1 rounded-lg transition-all duration-200
         ${short ? "h-[52px] w-14 sm:w-16 [@media(max-height:680px)]:size-11" : "size-11"}
+        ${muted && !active ? "opacity-40" : ""}
         ${accent
           ? "bg-blue-600 text-snow shadow-lg hover:bg-blue-500"
           : active
@@ -108,8 +112,9 @@ function RailButton({
   );
 }
 
-export function Sidebar({ knowledge, workbooks, activeId, panel, view, onView, onSelect, onNewData, onToggleExports, onRemove, pending = 0, chats, ...pc }: Props) {
+export function Sidebar({ knowledge, workbooks, activeId, panel, view, onView, onSelect, onNewData, onToggleExports, onRemove, pending = 0, chats, datasetActive = false, ...pc }: Props) {
   const { t, lang, setLang } = useI18n();
+  const na = (label: string) => (datasetActive ? `${label} · ${t.dataset.railHint}` : label);
   const [theme, toggleTheme] = useTheme();
   const analysisActive = view === "issues" || view === "charts" || view === "graph";
   const [query, setQuery] = useState("");
@@ -149,17 +154,18 @@ export function Sidebar({ knowledge, workbooks, activeId, panel, view, onView, o
         <RailButton label={t.nav.chat} short={t.navShort.chat} onClick={() => onView("chat")} active={view === "chat" && !panel}>
           <MessageSquareText className="size-5" />
         </RailButton>
-        <RailButton label={t.nav.sheets} short={t.navShort.sheets} onClick={() => onView("sheets")} active={view === "sheets" && !panel}>
-          <Grid3x3 className="size-5" />
+        <RailButton label={datasetActive ? t.dataset.overview : t.nav.sheets} short={datasetActive ? t.dataset.badge : t.navShort.sheets}
+          onClick={() => onView("sheets")} active={view === "sheets" && !panel}>
+          {datasetActive ? <TableProperties className="size-5" /> : <Grid3x3 className="size-5" />}
         </RailButton>
-        <RailButton label={t.nav.query} short={t.navShort.query} onClick={() => onView("query")} active={view === "query" && !panel}>
+        <RailButton label={na(t.nav.query)} short={t.navShort.query} onClick={() => onView("query")} active={view === "query" && !panel} muted={datasetActive}>
           <Database className="size-5" />
         </RailButton>
-        <RailButton label={t.nav.analysis} short={t.navShort.analysis} onClick={() => onView(analysisActive ? view : "issues")} active={analysisActive && !panel}>
+        <RailButton label={na(t.nav.analysis)} short={t.navShort.analysis} onClick={() => onView(analysisActive ? view : "issues")} active={analysisActive && !panel} muted={datasetActive}>
           <ChartNoAxesCombined className="size-5" />
         </RailButton>
-        <RailButton label={pending ? `${t.nav.twin} · ${t.twin.history.pending(pending)}` : t.nav.twin} short={t.navShort.twin}
-          onClick={() => onView("twin")} active={view === "twin" && !panel} badge={pending}>
+        <RailButton label={na(pending ? `${t.nav.twin} · ${t.twin.history.pending(pending)}` : t.nav.twin)} short={t.navShort.twin}
+          onClick={() => onView("twin")} active={view === "twin" && !panel} badge={pending} muted={datasetActive}>
           <GitBranch className="size-5" />
         </RailButton>
         <div className="mt-auto flex flex-col gap-2">
@@ -247,7 +253,9 @@ export function Sidebar({ knowledge, workbooks, activeId, panel, view, onView, o
                     />
                   )}
                   <button onClick={() => onSelect(shownVersion.id)} className="relative flex min-w-0 flex-1 items-center gap-3 px-3 py-2.5 text-left">
-                    <FileSpreadsheet className={`size-4 shrink-0 ${active ? "text-emerald-300" : ""}`} />
+                    {shownVersion.kind === "dataset"
+                      ? <Database className={`size-4 shrink-0 ${active ? "text-cyan-300" : ""}`} />
+                      : <FileSpreadsheet className={`size-4 shrink-0 ${active ? "text-emerald-300" : ""}`} />}
                     <span className="min-w-0 flex-1">
                       <span className="flex items-center gap-1.5">
                         <StatusBadge status={shownVersion.status} compact />

@@ -276,22 +276,26 @@ def write_catalog(folder: Path, name: str) -> dict:
     def verb(group):
         return "is" if len(group) == 1 else "are"
 
-    warnings = []
+    warnings, notes = [], []  # notes: the same, structured, for the UI to say in its language
     for layers, group in _groups(cols, lambda c: _ranges(empty_layers[c]) or None):
         if not stats[group[0]]["count"]:
             warnings.append(f"{_span(group)} {verb(group)} empty (NULL) in every row")
+            notes.append({"kind": "empty_all", "columns": _span(group)})
         else:
             warnings.append(f"{_span(group)} {verb(group)} empty (NULL) in layer {layers}: averages over "
                             f"{'it' if len(group) == 1 else 'them'} cover the other layers only")
+            notes.append({"kind": "empty_layers", "columns": _span(group), "layers": layers})
     # 0 as a special value: a column whose other values are all above 0 (a melt pool of size 0: none was measured)
     for share, group in _groups(cols, lambda c: round(100 * stats[c]["zeros"] / n, 1)
                                 if n and 0.001 <= stats[c]["zeros"] / n <= 0.5 and (stats[c]["_min_nonzero"] or 0) > 0
                                 else None):
         warnings.append(f"{_span(group)} {verb(group)} exactly 0 in {share}% of rows while the other values are above "
                         "0: say whether an average leaves those rows out")
+        notes.append({"kind": "zeros", "columns": _span(group), "share": share})
     for value, group in _groups(cols, lambda c: stats[c]["min"] if stats[c]["count"] == n and n
                                 and stats[c]["min"] == stats[c]["max"] else None):
         warnings.append(f"{_span(group)} {'is' if len(group) == 1 else 'are'} always {value:g}")
+        notes.append({"kind": "constant", "columns": _span(group), "value": value})
     for c in cols:
         stats[c].pop("_min_nonzero")
     extra = warnings[MAX_WARNINGS:]
@@ -340,7 +344,7 @@ def write_catalog(folder: Path, name: str) -> dict:
             "dataset": {"columns": [{"name": c, "index": i + 1, **stats[c]} for i, c in enumerate(cols)],
                         "parts": [{"part": p, "folder": folders.get(p), "files": nf, "first_layer": a, "last_layer": b,
                                    "rows": r} for p, _, nf, a, b, r in parts],
-                        "layers": {"count": n_layers, "first": lo, "last": hi}}}
+                        "layers": {"count": n_layers, "first": lo, "last": hi}, "notes": notes}}
     tmp = folder / (CATALOG_FILE + ".tmp")
     tmp.write_text(json.dumps(data, ensure_ascii=False, default=str), encoding="utf-8")
     _replace(tmp, folder / CATALOG_FILE)
@@ -355,6 +359,7 @@ def summary(folder: Path) -> dict:
     dictionary = load_dictionary(folder)
     return {"kind": KIND, "table": TABLE, "stats": data["stats"], "built_at": data.get("built_at"),
             "parts": data["dataset"]["parts"], "layers": data["dataset"]["layers"], "warnings": card["warnings"],
+            "notes": data["dataset"].get("notes", []),
             "description": card["description"], "dictionary": bool(dictionary),
             "columns": [{**c, "unit": cols.get(c["name"], {}).get("unit"),
                          "label": (dictionary.get(c["name"]) or {}).get("label"),

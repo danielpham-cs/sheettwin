@@ -108,6 +108,8 @@ def test_upload_lists_the_dataset_and_its_summary(client):
     s = client.get(f"/api/workbooks/{wid}/summary").json()
     assert s["kind"] == "dataset" and s["stats"]["layers"] == 3 and s["columns"][3]["empty_layers"] == "1"
     assert [p["folder"] for p in s["parts"]] == ["part01", "part02"]
+    assert {"kind": "empty_layers", "columns": "c04", "layers": "1"} in s["notes"]
+    assert {"kind": "constant", "columns": "c01", "value": 1.0} not in s["notes"]  # 1 and 2: two parts
 
 
 def test_workbook_pages_say_not_applicable_for_a_dataset(client):
