@@ -287,6 +287,8 @@ export type AgentChart = {
   title: string;
   data: Record<string, unknown>[];
   truncated?: boolean;
+  /** The lowest and highest point of a one-series chart, read by SheetIR (not the model). */
+  extremes?: { low: { x: unknown; y: number }; high: { x: unknown; y: number } } | null;
 };
 
 export type AgentResult = { result_id: string; sql: string; columns: string[]; rows: unknown[][]; row_count: number; truncated: boolean };

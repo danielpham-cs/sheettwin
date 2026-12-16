@@ -181,6 +181,19 @@ def _ungrounded(question: str, text: str, tools: Toolbox) -> list[str]:
     return ungrounded_numbers(text, sources, extra)
 
 
+def _methods(catalog, used: list[dict]) -> list[dict]:
+    """How each result was computed, once for results computed from the same columns, rows and grouping (a summary
+    over a per-layer result reads the same as the per-layer result)."""
+    out, seen = [], set()
+    for r in used:
+        m = method(catalog, r["sql"], r.get("tables", [])) if r.get("sql") else None
+        key = m and (tuple(sorted(c["name"] for c in m["columns"])), tuple(m["filters"]), tuple(m["group_by"]))
+        if m and key not in seen:
+            seen.add(key)
+            out.append(m)
+    return out
+
+
 def _grouped_by(catalog, res: dict) -> list[str]:
     m = method(catalog, res["sql"], res.get("tables", [])) if res.get("sql") else None
     return m["group_by"] if m else []
@@ -234,7 +247,7 @@ def _result(text, lang, used, chart, catalog, steps, missing, stopped, llm, tool
         answer=text, lang=lang,
         results=[{k: r[k] for k in ("result_id", "sql", "columns", "rows", "row_count", "truncated")} for r in used],
         chart=chart, provenance=provenance(catalog, used),
-        method=[m for r in used if r.get("sql") for m in [method(catalog, r["sql"], r.get("tables", []))] if m],
+        method=_methods(catalog, used),
         steps=steps, grounded=not missing, ungrounded=missing,
         stopped=stopped, model=getattr(llm, "model", None), searches=tools.searches, sql_runs=tools.sql_runs,
         seconds=round(time.perf_counter() - t_start, 2))

@@ -282,6 +282,17 @@ def test_a_fix_of_the_numbers_does_not_use_up_the_send_back_for_the_grouping(tmp
     errors = [s.result.get("error", "") for s in r.steps if s.tool == "final_answer"]
     assert "98765" in errors[0] and "GROUP BY layer" in errors[1] and errors[2] == ""
     assert r.chart and r.chart["x"] == "layer" and r.grounded  # the dataset's row count is SheetIR's, so it is checked
+    assert [m["group_by"] for m in r.method] == [[], ["layer"]]  # computed two ways: both said
+
+
+def test_a_summary_over_a_per_layer_result_reads_as_it_and_is_said_once(tmp_path):
+    from sheetir.agent.loop import _methods
+    h = _measurements(tmp_path)
+    inner = ("SELECT layer, AVG(c02_melt_pool_length_t80) AS a FROM measurements WHERE c02_melt_pool_length_t80 > 0 "
+             "GROUP BY layer")
+    used = [{"sql": f"SELECT AVG(a) FROM ({inner}) t", "tables": ["measurements"]},
+            {"sql": inner + " ORDER BY layer", "tables": ["measurements"]}]
+    assert len(_methods(h, used)) == 1
 
 
 def test_when_the_model_stops_a_grouped_result_is_still_charted(tmp_path):
@@ -293,3 +304,15 @@ def test_when_the_model_stops_a_grouped_result_is_still_charted(tmp_path):
     assert r.stopped == "llm_error" and r.chart and r.chart["x"] == "layer"
     first = r.answer.split("| 1 | ")[1].split(" |")[0]
     assert first.startswith("0.2") and len(first) <= 8  # six significant digits, not 0.27968010295126940
+
+
+def test_a_chart_of_one_series_names_its_lowest_and_highest_point(cat):
+    tb = Toolbox(cat)
+    try:
+        tb.run_sql("SELECT period, SUM(doanh_thu) AS dt FROM v_fam_dt GROUP BY period ORDER BY period")
+        c = tb.charts[tb.make_chart("r1", "line", "period", "dt", "")["chart_id"]]
+        ys = [d["dt"] for d in c["data"]]
+        assert c["extremes"]["low"]["y"] == min(ys) and c["extremes"]["high"]["y"] == max(ys)
+        assert c["extremes"]["high"]["x"] == c["data"][ys.index(max(ys))]["period"]
+    finally:
+        tb.close()

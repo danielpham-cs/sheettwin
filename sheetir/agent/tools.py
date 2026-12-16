@@ -47,6 +47,16 @@ def jsonable(v):
     return v
 
 
+def _extremes(data: list[dict], x: str, y: str) -> dict | None:
+    """The lowest and the highest point of a one-series chart, read by SheetIR, shown under it (so a "per layer"
+    answer says which layers stand out even when the model's text does not)."""
+    pts = [d for d in data if isinstance(d.get(y), (int, float)) and not isinstance(d.get(y), bool)]
+    if len(pts) < 2:
+        return None
+    low, high = min(pts, key=lambda d: d[y]), max(pts, key=lambda d: d[y])
+    return {"low": {"x": low[x], "y": low[y]}, "high": {"x": high[x], "y": high[y]}}
+
+
 class Toolbox:
     def __init__(self, catalog, settings: Settings | None = None, whatif=None):
         self.cat = catalog
@@ -250,5 +260,6 @@ class Toolbox:
         cid = f"c{len(self.charts) + 1}"
         data = [{x: r[idx[x]], **{c: r[idx[c]] for c in ys}} for r in res["rows"]]
         self.charts[cid] = {"chart_id": cid, "result_id": res["result_id"], "type": kind, "x": x, "y": ys,
-                            "title": str(title or ""), "data": data, "truncated": res["truncated"]}
+                            "title": str(title or ""), "data": data, "truncated": res["truncated"],
+                            **({"extremes": _extremes(data, x, ys[0])} if len(ys) == 1 and kind != "pie" else {})}
         return {"chart_id": cid, "points": len(data)}

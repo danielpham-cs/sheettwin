@@ -159,7 +159,9 @@ function StepLine({ step }: { step: AgentStep }) {
 }
 
 function ChartBlock({ chart }: { chart: AgentChart }) {
+  const { t } = useI18n();
   const { CAT, INK } = useChartPalette();
+  const num = (v: number) => v.toLocaleString(t.locale, { maximumFractionDigits: 4 });
   const data = chart.data.map((d) => ({ ...d, [chart.x]: d[chart.x] === null ? "—" : String(d[chart.x]) }));
   const axis = { stroke: INK.muted, tick: { fill: INK.secondary, fontSize: 11 } };
   const tooltip = <Tooltip contentStyle={{ background: INK.popover, border: `1px solid ${INK.border}`, borderRadius: 12, fontSize: 12 }} />;
@@ -208,6 +210,16 @@ function ChartBlock({ chart }: { chart: AgentChart }) {
     <div className="mt-4 rounded-lg border border-white/[0.06] bg-surface/80 p-3">
       {chart.title && <p className="mb-2 text-sm font-medium text-zinc-200">{chart.title}</p>}
       <div className="h-64 w-full"><ResponsiveContainer>{body}</ResponsiveContainer></div>
+      {chart.extremes && (
+        <p className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-zinc-400">
+          {(["low", "high"] as const).map((k) => (
+            <span key={k}>
+              {t.chat.agent[k]}<span className="font-mono text-zinc-300">{chart.x} {String(chart.extremes![k].x)}</span>
+              {" = "}<span className="tabular-nums text-zinc-100">{num(chart.extremes![k].y)}</span>
+            </span>
+          ))}
+        </p>
+      )}
     </div>
   );
 }
