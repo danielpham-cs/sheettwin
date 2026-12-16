@@ -124,3 +124,92 @@ def test_a_missing_value_is_written_as_the_files_write_it(tmp_path):
     assert E.check(folder, {"p/L0001.csv!B2": "NaN"}) == {"p/L0001.csv!B2": ("3", "NaN")}
     with pytest.raises(E.EditError):
         E.check(folder, {"p/L0001.csv!B2": "abc"})
+
+
+# ---- the chat's agent proposes a correction; a person approves it --------------------------------------------------
+
+def test_the_agent_finds_the_value_and_proposes_the_change(client, monkeypatch):
+    p, wid = _project_with_dataset(client)
+    llm = _AgentLLM(
+        {"thought": "", "tool": "find_values",
+         "args": {"file": "X4/part01/L0002.csv", "line": 3, "columns": ["c02"]}},
+        {"thought": "", "tool": "propose_value_change",
+         "args": {"changes": [{"file": "X4/part01/L0002.csv", "line": 3, "column": "c02", "value": 83000}],
+                  "reason": "the time was recorded wrong"}},
+        {"thought": "", "tool": "final_answer",
+         "args": {"answer": "已提出 C1：L0002.csv 第 3 行 c02 由 2200 改為 83000，請到歷史與修正核准。",
+                  "result_ids": ["v1", "C1"]}})
+    monkeypatch.setattr(sheetir.web.app, "get_llm", lambda: llm)
+    r = _stream(client, p, {"message": "L0002.csv 第 3 行的 c02 應該是 83000，幫我改", "lang": "zh", "workbook": wid})
+    assert "find_values" in llm.systems[0] and "propose_value_change" in llm.systems[0]
+    assert r["records"] == ["C1"] and r["grounded"], r
+    found = r["steps"][0]["result"]
+    assert found["rows"] == [["X4/part01/L0002.csv", 3, 1, 2, 2200.0]]
+    rec = client.get(f"/api/projects/{p}/history/C1").json()
+    assert (rec["status"], rec["source"], rec["kind"]) == ("pending", "agent", "correction")
+    assert rec["changes"] == {"X4/part01/L0002.csv!B3": "83000"} and rec["params"]["old"] == {"X4/part01/L0002.csv!B3": "2200"}
+    assert rec["params"]["reason"] == "the time was recorded wrong"
+    # nothing changed until a person approves it
+    rows = client.get(f"/api/workbooks/{wid}/rows", params={"file": "X4/part01/L0002.csv", "cols": "c02"}).json()
+    assert rows["rows"][2]["values"] == [2200.0]
+    assert client.post(f"/api/projects/{p}/history/C1/approve", json={}).json()["status"] == "approved"
+
+
+def test_the_agent_finds_a_value_by_a_condition_and_bad_changes_are_refused(client, monkeypatch):
+    p, wid = _project_with_dataset(client)
+    llm = _AgentLLM(
+        {"thought": "", "tool": "find_values", "args": {"layer": 2, "part": 1, "filters": ["c02:eq:2200"],
+                                                         "columns": ["c02"]}},
+        {"thought": "", "tool": "propose_value_change",
+         "args": {"changes": [{"file": "X4/part01/L0002.csv", "line": 99, "column": "c02", "value": 1}], "reason": "x"}},
+        {"thought": "", "tool": "propose_value_change",
+         "args": {"changes": [{"file": "X4/part01/L0002.csv", "line": 3, "column": "nope", "value": 1}], "reason": "x"}},
+        {"thought": "", "tool": "propose_value_change",
+         "args": {"changes": [{"file": "X4/part01/L0002.csv", "line": 3, "column": "c02", "value": 1}], "reason": " "}},
+        {"thought": "", "tool": "final_answer", "args": {"answer": "沒有提出修正。", "result_ids": []}})
+    monkeypatch.setattr(sheetir.web.app, "get_llm", lambda: llm)
+    r = _stream(client, p, {"message": "第 2 層 c02 是 2200 的那筆在哪？", "lang": "zh", "workbook": wid})
+    steps = r["steps"]
+    assert steps[0]["result"]["rows"] == [["X4/part01/L0002.csv", 3, 1, 2, 2200.0]]
+    assert "has 6 rows" in steps[1]["result"]["error"] and "no column" in steps[2]["result"]["error"]
+    assert "reason" in steps[3]["result"]["error"] and r["records"] == []
+    assert client.get(f"/api/projects/{p}/history").json()["records"] == []
+
+
+def test_the_agent_may_name_a_file_by_its_own_name(client, monkeypatch):
+    p, wid = _project_with_dataset(client)
+    llm = _AgentLLM(
+        {"thought": "", "tool": "find_values", "args": {"file": "L0002", "part": 1, "line": 3, "columns": ["c02"]}},
+        {"thought": "", "tool": "propose_value_change",
+         "args": {"changes": [{"file": "part01/l0002", "line": 3, "column": "c02", "value": 83000}], "reason": "wrong"}},
+        {"thought": "", "tool": "find_values", "args": {"file": "L0099", "line": 1}},
+        {"thought": "", "tool": "find_values", "args": {"file": "L0002.csv", "line": 1}},
+        {"thought": "", "tool": "final_answer", "args": {"answer": "C1", "result_ids": ["C1"]}})
+    monkeypatch.setattr(sheetir.web.app, "get_llm", lambda: llm)
+    r = _stream(client, p, {"message": "L0002 第 3 行 c02 改成 83000", "lang": "zh", "workbook": wid})
+    assert r["steps"][0]["result"]["rows"] == [["X4/part01/L0002.csv", 3, 1, 2, 2200.0]]
+    assert client.get(f"/api/projects/{p}/history/C1").json()["changes"] == {"X4/part01/L0002.csv!B3": "83000"}
+    assert "no file 'L0099'" in r["steps"][2]["result"]["error"]
+    assert "more than one file" in r["steps"][3]["result"]["error"]
+
+
+def test_a_workbook_gets_no_dataset_tools(tmp_path):
+    from sheetir.agent.loop import answer
+    from sheetir.build import build_ir
+    from sheetir.catalog.store import build_catalog
+    from sheetir.sample import make_quotation
+    from tests.test_agent import ScriptedAgent
+
+    make_quotation(tmp_path / "q.xlsx")
+    build_ir(tmp_path / "q.xlsx", tmp_path / "ir.db", verify=False)
+    h = build_catalog(tmp_path / "ir.db", tmp_path)
+
+    class Recording(ScriptedAgent):
+        def chat_json(self, messages, schema, **kw):
+            self.system = messages[0]["content"]
+            return super().chat_json(messages, schema, **kw)
+
+    llm = Recording({"thought": "", "tool": "find_values", "args": {"line": 1}},
+                    {"thought": "", "tool": "final_answer", "args": {"answer": "ok", "result_ids": []}})
+    r = answer("change something", h, llm)
+    assert "find_values" not in llm.system and "error" in r.steps[0].result

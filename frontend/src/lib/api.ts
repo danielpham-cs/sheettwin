@@ -71,6 +71,28 @@ export type DatasetScope = {
 /** The rows an answer's query read, as its source carries them (sheetir/agent/provenance.py). `complete` false: the
  * query had conditions the browser cannot show, so it may list more rows than the query used. */
 export type DatasetSource = DatasetScope & { complete: boolean };
+/** A dataset's data quality (sheetir/dataset_report.py). */
+export type DatasetFinding = {
+  kind: "empty_layers" | "empty_all" | "zeros" | "constant" | "negative" | "outliers" | "missing_layers" | "short_layers";
+  severity: "warning" | "info"; columns?: string; layers?: string; share?: number; value?: number; rows?: number;
+  min?: number; low?: number; high?: number; part?: number; median?: number;
+  examples?: { file: string; line: number; layer: number | null }[];
+};
+export type DatasetQuality = {
+  name: string; rows: number; key_column: string | null; zero_columns: string[];
+  columns: { name: string; index: number; label: string | null; unit: string | null; count: number; min: number | null;
+    max: number | null; mean: number | null; zeros: number; zero_share: number; empty_layers: string; outliers: number;
+    negative: number }[];
+  findings: DatasetFinding[];
+  layers: { part: number | null; layer: number | null; rows: number }[];
+  groups: { column: string; label: string | null; unit: string | null; values: { value: number; rows: number }[] }[];
+};
+export type DatasetTrend = { column: string; exclude_zeros: boolean;
+  points: { part: number | null; layer: number | null; rows: number; avg: number | null; min: number | null; max: number | null }[] };
+export type DatasetCompare = { by: string; column: string; exclude_zeros: boolean;
+  groups: { value: number; rows: number; avg: number | null; min: number | null; max: number | null }[] };
+export type DatasetCoverage = { groups: { key: string; label: string | null; column: string }[];
+  layers: { part: number | null; layer: number | null; share: number[] }[] };
 export type DatasetFiles = { zero_column: string | null; files: { file: string; part: number | null; layer: number | null; rows: number; zeros: number | null }[] };
 export type DatasetRows = {
   columns: string[]; total: number; kept: number; offset: number; limit: number; filters: string[];
@@ -656,6 +678,12 @@ export const api = {
   datasetSummary: (id: string) => call<DatasetSummary>(`/api/workbooks/${id}/summary`),
   /** The data browser: a dataset's files, a page of its rows, and the rows that meet the filters as CSV. */
   datasetFileList: (id: string) => call<DatasetFiles>(`/api/workbooks/${id}/files`),
+  datasetQuality: (id: string) => call<DatasetQuality>(`/api/workbooks/${id}/quality`),
+  datasetTrend: (id: string, column: string, excludeZeros: boolean) =>
+    call<DatasetTrend>(`/api/workbooks/${id}/trend?column=${encodeURIComponent(column)}&exclude_zeros=${excludeZeros}`),
+  datasetCompare: (id: string, by: string, column: string, excludeZeros: boolean) =>
+    call<DatasetCompare>(`/api/workbooks/${id}/compare?by=${encodeURIComponent(by)}&column=${encodeURIComponent(column)}&exclude_zeros=${excludeZeros}`),
+  datasetCoverage: (id: string) => call<DatasetCoverage>(`/api/workbooks/${id}/coverage`),
   datasetRows: (id: string, scope: DatasetScope, cols: string[], offset: number, limit = 100) => {
     const q = scopeParams(scope, cols);
     q.set("offset", String(offset));

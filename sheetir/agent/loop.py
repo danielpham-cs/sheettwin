@@ -80,10 +80,12 @@ class _Answer(BaseModel):
 
 
 def answer(question: str, catalog, llm, settings: Settings | None = None, lang: str = "en",
-           on_step: Callable[[Step], None] | None = None, context: str = "", whatif=None) -> AgentResult:
+           on_step: Callable[[Step], None] | None = None, context: str = "", whatif=None,
+           edits=None) -> AgentResult:
     """`context`: the project's instructions and documents, given after the rules. A number the answer takes from them
     counts as grounded, as one from the question does. `whatif`: the what-if tools (sheetir.agent.whatif_tools),
-    whose results are cited like query results."""
+    whose results are cited like query results. `edits`: the tools to correct a dataset's values
+    (sheetir.agent.dataset_tools), offered only for a dataset."""
     s = settings or get_settings()
     datasets = datasets_prompt(catalog.cards)
     # what the answer's numbers may come from, besides results: the question, the project's documents, and what
@@ -91,9 +93,10 @@ def answer(question: str, catalog, llm, settings: Settings | None = None, lang: 
     asked = "\n".join(x for x in (question, context, datasets) if x)
     t_start = time.perf_counter()
     lang = question_language(question, lang)
-    tools = Toolbox(catalog, s, whatif)
+    tools = Toolbox(catalog, s, whatif, edits)
     messages = [{"role": "system", "content": system_prompt(catalog.summary(), lang, s.agent.max_rows_to_llm, context,
-                                                            whatif.prompt() if whatif is not None else "",
+                                                            "\n\n".join(x.prompt() for x in (whatif, edits)
+                                                                        if x is not None),
                                                             datasets)},
                 {"role": "user", "content": f"Question: {question}"}]
     steps: list[Step] = []

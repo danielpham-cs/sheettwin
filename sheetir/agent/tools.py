@@ -60,9 +60,10 @@ def _extremes(data: list[dict], x: str, y: str) -> dict | None:
 
 
 class Toolbox:
-    def __init__(self, catalog, settings: Settings | None = None, whatif=None):
+    def __init__(self, catalog, settings: Settings | None = None, whatif=None, edits=None):
         self.cat = catalog
         self.whatif = whatif  # WhatIfTools, or None: the what-if tools are not offered
+        self.edits = edits    # DatasetTools (dataset_tools.py), or None: a dataset's values cannot be corrected here
         self.s = settings or get_settings()
         self._con = None
         self.results: dict[str, dict] = {}
@@ -96,6 +97,8 @@ class Toolbox:
                 return self.make_chart(**{k: args.get(k) for k in ("result_id", "type", "x", "y", "title")})
             if tool in ("model_cells", "what_if", "sensitivity", "goal_seek", "propose_correction"):
                 return self._whatif(tool, args)
+            if tool in ("find_values", "propose_value_change"):
+                return self._edits(tool, args)
             return {"error": f"unknown tool {tool!r}"}
         except Exception as e:  # noqa: BLE001 - the model gets the error, the loop goes on
             return {"error": f"{type(e).__name__}: {e}"[:400]}
@@ -108,6 +111,15 @@ class Toolbox:
             return res
         self.results[res["result_id"]] = jsonable(res)
         return jsonable({k: v for k, v in res.items() if k not in ("sql", "tables")})
+
+    def _edits(self, tool: str, args: dict) -> dict:
+        if self.edits is None:
+            return {"error": f"{tool} is not available here: no dataset of this question can be corrected"}
+        res = self.edits.dispatch(tool, args)
+        if "result_id" not in res:
+            return res
+        self.results[res["result_id"]] = jsonable(res)
+        return jsonable({k: v for k, v in res.items() if k not in ("sql", "tables", "dataset")})
 
     # ---- search_catalog / describe_table -----------------------------------------------------------------------------
 

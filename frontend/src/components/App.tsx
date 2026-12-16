@@ -19,6 +19,7 @@ import { ProjectSwitcher, type ProjectControls } from "@/components/ProjectMenu"
 import { UploadDialog } from "@/components/UploadDialog";
 import type { BrowseRequest } from "@/components/DatasetBrowser";
 import { datasetCell } from "@/lib/datasetScope";
+import { DatasetAnalysis } from "@/components/DatasetAnalysis";
 import { DatasetView, NotApplicable } from "@/components/DatasetView";
 import { api, DEFAULT_PROJECT, type AgentStep, type ChatThread, type DatasetSource, type DatasetSummary, type IngestResult, type LlmStatus, type Project, type ProjectKnowledge, type Summary, type Workbook } from "@/lib/api";
 import { I18nProvider, useI18n } from "@/lib/i18n";
@@ -414,8 +415,8 @@ function Shell() {
 
       <ExportsPanel
         open={panel === "exports"}
-        workbookId={isDataset ? null : activeId}
-        workbookName={summary?.name}
+        workbookId={activeId}
+        workbookName={summary?.name ?? dataset?.name}
         workbook={workbooks.find((w) => w.id === activeId)}
         versions={inProject.filter((w) => w.name.toLowerCase() === activeWorkbook?.name.toLowerCase())}
         onOpenCell={(cell) => { setPanel(null); setSheetFocus(cell); setView("sheets"); }}
@@ -459,7 +460,10 @@ function Shell() {
           />
         )}
         {isDataset && view !== "chat" && view !== "twin" ? (
-          view === "sheets" ? (
+          view === "issues" || view === "charts" || view === "graph" ? (
+            <DatasetAnalysis key={activeId ?? "none"} workbookId={activeId!} info={dataset}
+              onOpenRows={(source) => activeId && openRows(activeId, source)} />
+          ) : view === "sheets" ? (
             <DatasetView
               key={`${activeId ?? "none"}|${browse?.n ?? 0}`}
               request={browse}

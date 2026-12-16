@@ -142,6 +142,31 @@ def browse(folder: Path, q: Query, columns: list[str] | None = None, offset: int
                      for r in rows]}
 
 
+def find(folder: Path, q: Query, columns: list[str] | None = None, line: int | None = None,
+         limit: int = 20) -> dict:
+    """The rows in scope that meet the filters (and are on `line` of their file, when given), each with its file,
+    line, layer and the values of `columns`: how the agent finds the value a person asks to change."""
+    limit = max(1, min(MAX_LIMIT, int(limit)))
+    con = _con(folder)
+    try:
+        cols = _columns(con, columns)
+        known = set(data_columns(con)) | set(KEYS)
+        where, wp = _scope(q)
+        kept, kp = _kept(q, known)
+        select = ", ".join(f'"{c}"' for c in cols)
+        on_line = "AND line = ?" if line is not None else ""
+        sql = (f"SELECT source_file, line, part, layer{', ' + select if select else ''} FROM ("
+               f"SELECT *, ROW_NUMBER() OVER (PARTITION BY source_file ORDER BY rowid) AS line, {kept} AS _kept, "
+               f"rowid AS _r FROM {TABLE} {where}) WHERE _kept {on_line} ORDER BY _r")
+        params = kp + wp + ([int(line)] if line is not None else [])
+        total = con.execute(f"SELECT COUNT(*) FROM ({sql})", params).fetchone()[0]
+        rows = con.execute(f"{sql} LIMIT {limit}", params).fetchall()
+    finally:
+        con.close()
+    return {"columns": cols, "total": total,
+            "rows": [{"file": r[0], "line": r[1], "part": r[2], "layer": r[3], "values": list(r[4:])} for r in rows]}
+
+
 def export(folder: Path, q: Query, columns: list[str] | None = None, batch: int = 10_000) -> Iterator[str]:
     """CSV lines of the rows in scope that meet the filters: file, line, layer, then `columns`."""
     con = _con(folder)

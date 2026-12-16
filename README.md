@@ -610,6 +610,22 @@ query agent use it unchanged; its card warns the agent about columns empty for w
   and older versions are kept; the project's chat answers from the newest version. Comparing versions lists the values
   that differ. Bringing back an older version is a correction too (every value that differs gets the older one);
   approved, the files are the older version's again, so that version is reused and becomes the newest.
+- **The AI proposes corrections**: in the chat about a dataset (and only there) the agent has two more tools
+  (`sheetir/agent/dataset_tools.py`): `find_values` finds the rows a person means (by file, layer, line or a
+  condition such as *build time = 83000 in layer 5*, at most 20) and `propose_value_change` records a pending
+  correction with the person's reason, marked *AI* in the history. Nothing changes until a person approves it there.
+  Files may be named in full (`part01/L0005.csv`) or by their own name (`L0005`) when that is one file.
+- **Analysis**: the *Analysis* button opens the dataset's data quality (`sheetir/dataset_report.py`, fixed rules, no
+  AI, so the same data always gives the same result; cached in `quality.json`): what to look at (columns empty on
+  some layers, zeros that mean *not measured*, negative values in a column that is otherwise never negative, constant
+  columns, missing or short layers, and the columns with a few values far from the usual range: beyond 3 IQR of the
+  quartiles, in under 1 % of rows), each with example lines that open in *Browse rows*; a column's average per layer
+  (zeros left out where they mean *not measured*), rows per layer, which layers have values for each group of
+  columns, a comparison by a column with 2 to 8 values (such as the commanded laser power) and every column's
+  quality. `GET /api/workbooks/{wid}/quality`, `/trend?column=`, `/compare?by=&column=`, `/coverage`.
+- **Data quality report**: *Exports* offers it for a dataset, as a web page (printable as PDF) and as Markdown, in
+  the UI's language: the same findings and tables, the dataset's versions and its corrections
+  (`data_quality_report.html`, `data_quality_report.md`). A workbook's exports are unchanged.
 - **How it was computed**: every agent answer about a dataset shows, read from its SQL by SheetIR rather than written by the model
   (`sheetir/agent/method.py`), the columns used (in words, with unit and definition), the rows kept and the grouping.
   The number check only proves that the answer's figures came from a query; this shows whether it was the right one.

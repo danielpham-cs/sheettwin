@@ -161,7 +161,7 @@ export function Sidebar({ knowledge, workbooks, activeId, panel, view, onView, o
         <RailButton label={na(t.nav.query)} short={t.navShort.query} onClick={() => onView("query")} active={view === "query" && !panel} muted={datasetActive}>
           <Database className="size-5" />
         </RailButton>
-        <RailButton label={na(t.nav.analysis)} short={t.navShort.analysis} onClick={() => onView(analysisActive ? view : "issues")} active={analysisActive && !panel} muted={datasetActive}>
+        <RailButton label={t.nav.analysis} short={t.navShort.analysis} onClick={() => onView(analysisActive ? view : "issues")} active={analysisActive && !panel}>
           <ChartNoAxesCombined className="size-5" />
         </RailButton>
         <RailButton label={pending ? `${t.nav.twin} · ${t.twin.history.pending(pending)}` : t.nav.twin} short={t.navShort.twin}
