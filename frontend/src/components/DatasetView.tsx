@@ -2,6 +2,7 @@
 
 import { AlertTriangle, BookOpen, Database, FileText, Loader2, MessageSquareText, RotateCcw, Wand2 } from "lucide-react";
 import { useState } from "react";
+import { DatasetBrowser, type BrowseRequest } from "@/components/DatasetBrowser";
 import { api, type DatasetNote, type DatasetSummary, type DictionaryEntry, type DictionarySuggestion, type KnowledgeDoc } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 
@@ -12,7 +13,11 @@ type Props = {
   docs: KnowledgeDoc[];
   onChanged: (info: DatasetSummary) => void;
   onOpenKnowledge: () => void;
+  /** Rows to open in the data browser (an answer's source); the view opens on that tab. */
+  request?: BrowseRequest | null;
 };
+
+type Tab = "overview" | "browse" | "columns";
 
 const num = (v: number | null | undefined, locale: string) =>
   v === null || v === undefined ? "—" : Math.abs(v) >= 1e5 || (v !== 0 && Math.abs(v) < 1e-3)
@@ -32,9 +37,10 @@ const ranges = (ns: number[]) => {
 
 /** A dataset in place of a workbook's structure: its size, parts and columns, and the column dictionary read from the
  * project's documents (sheetir/dictionary.py), which the user checks before it names the columns. */
-export function DatasetView({ workbookId, info, projectId, docs, onChanged, onOpenKnowledge }: Props) {
+export function DatasetView({ workbookId, info, projectId, docs, onChanged, onOpenKnowledge, request = null }: Props) {
   const { t } = useI18n();
   const s = t.dataset;
+  const [tab, setTab] = useState<Tab>(request ? "browse" : "overview");
   const [review, setReview] = useState<DictionarySuggestion | null>(null);
   const [entries, setEntries] = useState<DictionaryEntry[]>([]);
   const [busy, setBusy] = useState<"reading" | "applying" | null>(null);
@@ -114,7 +120,25 @@ export function DatasetView({ workbookId, info, projectId, docs, onChanged, onOp
           </div>
         </header>
 
-        {(info.notes ?? []).length > 0 && (
+        <nav role="tablist" className="mt-5 flex gap-1 border-b border-white/10">
+          {(["overview", "browse", "columns"] as const).map((k) => (
+            <button key={k} role="tab" aria-selected={tab === k} onClick={() => setTab(k)}
+              className={`-mb-px border-b-2 px-3 py-2 text-sm ${tab === k ? "border-cyan-300 text-white" : "border-transparent text-zinc-400 hover:text-zinc-200"}`}>
+              {s.tabs[k]}
+            </button>
+          ))}
+        </nav>
+
+        {tab === "browse" && <DatasetBrowser key={request?.n ?? 0} workbookId={workbookId} info={info} request={request} />}
+
+        {tab === "overview" && named < total && (
+          <p className="mt-5 flex flex-wrap items-center gap-3 rounded-lg border border-white/10 bg-white/[0.02] p-3 text-sm text-amber-100">
+            <BookOpen className="size-4 text-blue-300" /><span className="flex-1">{s.unnamed(total - named)}</span>
+            <button onClick={() => setTab("columns")} className="rounded-md border border-white/10 px-3 py-1 text-zinc-200 hover:bg-white/[0.06]">{s.tabs.columns}</button>
+          </p>
+        )}
+
+        {tab === "overview" && (info.notes ?? []).length > 0 && (
           <section className="mt-5 rounded-lg border border-amber-300/20 bg-amber-400/[0.05] p-4">
             <h2 className="mb-2 flex items-center gap-2 text-sm font-medium text-amber-100"><AlertTriangle className="size-4" />{s.warnings}</h2>
             <ul className="list-disc space-y-1 pl-6 text-sm text-amber-50/90">
@@ -124,6 +148,7 @@ export function DatasetView({ workbookId, info, projectId, docs, onChanged, onOp
         )}
 
         {/* The dictionary: what the columns mean, from the project's documents */}
+        {tab === "columns" && (
         <section className="mt-5 rounded-lg border border-white/10 bg-white/[0.02] p-4">
           <div className="flex flex-wrap items-center gap-3">
             <BookOpen className="size-4 text-blue-300" />
@@ -199,7 +224,9 @@ export function DatasetView({ workbookId, info, projectId, docs, onChanged, onOp
             </div>
           )}
         </section>
+        )}
 
+        {tab === "overview" && (
         <section className="mt-6">
           <h2 className="mb-2 text-sm font-medium text-zinc-300">{s.partsTitle}</h2>
           <div className="overflow-x-auto rounded-md border border-white/[0.07]">
@@ -221,7 +248,9 @@ export function DatasetView({ workbookId, info, projectId, docs, onChanged, onOp
             </table>
           </div>
         </section>
+        )}
 
+        {tab === "columns" && (
         <section className="mt-6">
           <h2 className="mb-2 text-sm font-medium text-zinc-300">{s.columnsTitle}</h2>
           <div className="overflow-x-auto rounded-md border border-white/[0.07]">
@@ -251,6 +280,7 @@ export function DatasetView({ workbookId, info, projectId, docs, onChanged, onOp
             </table>
           </div>
         </section>
+        )}
       </div>
     </div>
   );

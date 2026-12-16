@@ -12,11 +12,12 @@ import {
   Bar, BarChart, CartesianGrid, Cell, Legend, Line, LineChart, Pie, PieChart, ResponsiveContainer, Scatter, ScatterChart,
   Tooltip, XAxis, YAxis,
 } from "recharts";
-import { api, type AgentChart, type AgentStep, type AnswerMethod, type ChatMessage, type LlmStatus, type Project, type Provenance, type Summary, type Workbook } from "@/lib/api";
+import { api, type AgentChart, type AgentStep, type AnswerMethod, type DatasetSource, type ChatMessage, type LlmStatus, type Project, type Provenance, type Summary, type Workbook } from "@/lib/api";
 import { cellTitle, humanizeProse, niceLabel, wordsFor } from "@/lib/labels";
 import type { ChatControls } from "@/components/ChatList";
 import { ProjectBadge, projectName } from "@/components/ProjectMenu";
 import { StatusBadge } from "@/components/ParseStatus";
+import { filterText, scopeText } from "@/lib/datasetScope";
 import { useI18n } from "@/lib/i18n";
 import { useChartPalette } from "@/lib/theme";
 
@@ -264,7 +265,10 @@ function MethodBlock({ methods }: { methods: AnswerMethod[] }) {
 }
 
 /** The agent's answer: model and number check, its chart, how it was computed, the sheets it read, and its steps. */
-function AgentMeta({ meta, onOpenSource }: { meta: NonNullable<Message["meta"]>; onOpenSource: (cell: string, workbook?: string) => void }) {
+function AgentMeta({ meta, workbook, onOpenSource, onOpenRows }: {
+  meta: NonNullable<Message["meta"]>; workbook?: string | null; onOpenSource: (cell: string, workbook?: string) => void;
+  onOpenRows?: (workbook: string, source: DatasetSource) => void;
+}) {
   const { t } = useI18n();
   const steps = meta.steps ?? [];
   return (
@@ -294,7 +298,19 @@ function AgentMeta({ meta, onOpenSource }: { meta: NonNullable<Message["meta"]>;
         {!!meta.provenance?.length && (
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="text-zinc-500">{t.chat.agent.sources}:</span>
-            {meta.provenance.slice(0, 16).map((p) => (
+            {meta.provenance.slice(0, 16).map((p) => p.dataset ? (
+              // a dataset: the rows the query read, opened in the data browser
+              <button
+                key={`${p.workbook_id ?? ""}|${p.sheet}|${p.range}`}
+                title={`${p.workbook ? `${p.workbook} · ` : ""}${p.table_title ?? ""} · ${t.chat.agent.openRows}`}
+                onClick={() => { const w = p.workbook_id ?? workbook; if (w && p.dataset) onOpenRows?.(w, p.dataset); }}
+                className="flex items-center gap-1 rounded-md border border-cyan-400/20 bg-cyan-500/[0.07] px-2 py-0.5 text-xs text-cyan-100 transition hover:bg-cyan-500/20"
+              >
+                <Database className="size-3" />
+                <span>{p.sheet} · {scopeText(p.dataset, t.dataset.scope, false)}</span>
+                {(p.dataset.filters ?? []).map((f) => <span key={f} className="font-mono text-cyan-200/80">· {filterText(f, () => null)}</span>)}
+              </button>
+            ) : (
               <button
                 key={`${p.workbook_id ?? ""}|${p.sheet}!${p.range}`}
                 title={`${p.workbook ? `${p.workbook} · ` : ""}${p.table_title ?? ""} · ${t.chat.agent.openSource}`}
@@ -452,6 +468,8 @@ type Props = {
   onNewData: () => void;
   onShowGraph: (cell: string, workbook?: string) => void;
   onOpenSource: (cell: string, workbook?: string) => void;
+  /** Open the rows of a dataset an answer's query read in the data browser. */
+  onOpenRows?: (workbook: string, source: DatasetSource) => void;
   /** The project the chat belongs to: its files (one per file name) are what the AI answers from; `activeFile` is
    * the one on screen, which cell addresses and questions about structure or issues are about. */
   context?: { project: Project; files: Workbook[]; activeFile: string | null };
@@ -466,7 +484,7 @@ type Props = {
   suggestions?: { title: string; prompt: string }[];
 };
 
-export function Chat({ summary, messages, pending, busy = false, conversation, liveSteps = [], llm, onSend, onNewData, onShowGraph, onOpenSource, onNavigate, onShowReport, onOpenRecord, context, knowledge, suggestions }: Props) {
+export function Chat({ summary, messages, pending, busy = false, conversation, liveSteps = [], llm, onSend, onNewData, onShowGraph, onOpenSource, onOpenRows, onNavigate, onShowReport, onOpenRecord, context, knowledge, suggestions }: Props) {
   const { t } = useI18n();
   const [draft, setDraft] = useState("");
   const scroller = useRef<HTMLDivElement>(null);
@@ -720,7 +738,7 @@ export function Chat({ summary, messages, pending, busy = false, conversation, l
                         {m.meta?.fallback && <ReplyMeta meta={m.meta} />}
                         <Markdown text={m.content} onCell={(id) => submit(id)} nameOf={nameOf(m)} />
                         {m.meta?.source === "llm" && <ReplyMeta meta={m.meta} />}
-                        {m.meta?.source === "agent" && <AgentMeta meta={m.meta} onOpenSource={onOpenSource} />}
+                        {m.meta?.source === "agent" && <AgentMeta meta={m.meta} workbook={m.workbook} onOpenSource={onOpenSource} onOpenRows={onOpenRows} />}
                         {!!m.meta?.records?.length && (
                           <div className="mt-3 flex flex-wrap gap-2">
                             {m.meta.records.map((ref) => {

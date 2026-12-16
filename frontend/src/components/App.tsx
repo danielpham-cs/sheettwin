@@ -17,8 +17,9 @@ import { Sidebar, type View } from "@/components/Sidebar";
 import { KnowledgePanel } from "@/components/KnowledgePanel";
 import { ProjectSwitcher, type ProjectControls } from "@/components/ProjectMenu";
 import { UploadDialog } from "@/components/UploadDialog";
+import type { BrowseRequest } from "@/components/DatasetBrowser";
 import { DatasetView, NotApplicable } from "@/components/DatasetView";
-import { api, DEFAULT_PROJECT, type AgentStep, type ChatThread, type DatasetSummary, type IngestResult, type LlmStatus, type Project, type ProjectKnowledge, type Summary, type Workbook } from "@/lib/api";
+import { api, DEFAULT_PROJECT, type AgentStep, type ChatThread, type DatasetSource, type DatasetSummary, type IngestResult, type LlmStatus, type Project, type ProjectKnowledge, type Summary, type Workbook } from "@/lib/api";
 import { I18nProvider, useI18n } from "@/lib/i18n";
 import { ChevronRight, Database, FileSpreadsheet } from "lucide-react";
 
@@ -313,6 +314,13 @@ function Shell() {
     if (wid && wid !== activeId) selectWorkbook(wid);
     setSheetFocus(cell); setView("sheets");
   };
+  // the rows of a dataset an answer read: its data browser, with the same files and filters
+  const [browse, setBrowse] = useState<BrowseRequest | null>(null);
+  const openRows = (wid: string, source: DatasetSource) => {
+    if (wid !== activeId) selectWorkbook(wid);
+    setBrowse({ scope: source, complete: source.complete, n: Date.now() });
+    setView("sheets");
+  };
   const traceCell = (cell: string, wid?: string) => {
     if (wid && wid !== activeId) selectWorkbook(wid);
     setGraphFocus(cell); setView("graph");
@@ -452,7 +460,8 @@ function Shell() {
         {isDataset && view !== "chat" ? (
           view === "sheets" ? (
             <DatasetView
-              key={activeId ?? "none"}
+              key={`${activeId ?? "none"}|${browse?.n ?? 0}`}
+              request={browse}
               workbookId={activeId}
               info={dataset}
               projectId={project?.id ?? null}
@@ -538,6 +547,7 @@ function Shell() {
             onNewData={() => setUploadOpen(true)}
             onShowGraph={traceCell}
             onOpenSource={openCell}
+            onOpenRows={openRows}
             knowledge={project ? knowledge : undefined}
             context={project ? {
               project, files: latestFiles,

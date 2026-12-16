@@ -316,3 +316,42 @@ def test_a_chart_of_one_series_names_its_lowest_and_highest_point(cat):
         assert c["extremes"]["high"]["x"] == c["data"][ys.index(max(ys))]["period"]
     finally:
         tb.close()
+
+
+# ---- sources of an answer about a dataset: the rows the query read ---------------------------------------------------
+
+@pytest.mark.parametrize("where, scope", [
+    ("c02 > 0", {"filters": ["c02:gt:0"], "complete": True}),
+    ("layer BETWEEN 1 AND 50 AND part = 1 AND c02 > 0", {"layer_min": 1, "layer_max": 50, "part": 1}),
+    ("layer IN (7, 9) AND 0 < c03", {"layers": [7, 9], "filters": ["c03:gt:0"]}),
+    ("layer > 6.5 AND layer < 10 AND c02 >= -0.5", {"layer_min": 7, "layer_max": 9, "filters": ["c02:ge:-0.5"]}),
+    ("source_file = 'part01/L0001.csv'", {"file": "part01/L0001.csv", "complete": True}),
+    ("layer = 7 OR c02 > 1", {"layers": None, "filters": [], "complete": False}),  # an OR: nothing claimed
+    ("layer = 7 AND c02 > c03", {"layers": [7], "filters": [], "complete": False}),  # two columns: left out
+])
+def test_dataset_scope_reads_the_rows_a_query_kept(where, scope):
+    from sheetir.agent.provenance import dataset_scope
+    got = dataset_scope(f"SELECT AVG(c02) FROM measurements WHERE {where}", {"c02", "c03"})
+    assert {k: got[k] for k in scope} == scope
+
+
+def test_the_filter_of_an_aggregate_counts_and_having_does_not():
+    from sheetir.agent.provenance import dataset_scope
+    got = dataset_scope("SELECT layer, AVG(c02) FILTER (WHERE c02 > 0) FROM measurements GROUP BY layer "
+                        "HAVING AVG(c02) > 1", {"c02"})
+    assert got["filters"] == ["c02:gt:0"] and got["complete"]
+
+
+def test_an_answer_about_a_dataset_cites_the_rows_it_read(tmp_path):
+    h = _measurements(tmp_path)
+    sql = ("SELECT AVG(c02_melt_pool_length_t80) AS a FROM measurements WHERE layer = 2 "
+           "AND c02_melt_pool_length_t80 > 0")
+    con = h.connect()
+    v = con.execute(sql).fetchone()[0]
+    con.close()
+    r = answer("第 2 層平均熔池長度？", h, ScriptedAgent(
+        {"thought": "", "tool": "run_sql", "args": {"sql": sql}},
+        {"thought": "", "tool": "final_answer", "args": {"answer": f"{v:.4f} mm", "result_ids": ["r1"]}}), lang="zh")
+    (src,) = r.provenance
+    assert src["dataset"]["layers"] == [2] and src["dataset"]["filters"] == ["c02_melt_pool_length_t80:gt:0"]
+    assert src["range"] == "layer 2 · c02_melt_pool_length_t80 > 0" and src["card_id"] == "dataset"

@@ -57,7 +57,37 @@ export type DatasetSummary = {
   description: string;
   dictionary: boolean; // the columns are named from a document
   columns: DatasetColumn[];
+  /** The columns in groups for the data browser to show together (sheetir/dataset_rows.py); label null: the
+   * columns with no suffix. */
+  groups: { key: string; label: string | null; columns: string[] }[];
 };
+
+/** Which rows of a dataset (whole files: a file, a part, layers) and the filters a row must meet
+ * ("column:op:number", op one of eq ne gt ge lt le). */
+export type DatasetScope = {
+  file?: string | null; part?: number | null; layer_min?: number | null; layer_max?: number | null;
+  layers?: number[] | null; filters?: string[];
+};
+/** The rows an answer's query read, as its source carries them (sheetir/agent/provenance.py). `complete` false: the
+ * query had conditions the browser cannot show, so it may list more rows than the query used. */
+export type DatasetSource = DatasetScope & { complete: boolean };
+export type DatasetFiles = { zero_column: string | null; files: { file: string; part: number | null; layer: number | null; rows: number; zeros: number | null }[] };
+export type DatasetRows = {
+  columns: string[]; total: number; kept: number; offset: number; limit: number; filters: string[];
+  rows: { file: string; line: number; layer: number | null; kept: boolean; values: (number | null)[] }[];
+};
+
+function scopeParams(scope: DatasetScope, cols?: string[]): URLSearchParams {
+  const q = new URLSearchParams();
+  if (scope.file) q.set("file", scope.file);
+  if (scope.part !== null && scope.part !== undefined) q.set("part", String(scope.part));
+  if (scope.layer_min !== null && scope.layer_min !== undefined) q.set("layer_min", String(scope.layer_min));
+  if (scope.layer_max !== null && scope.layer_max !== undefined) q.set("layer_max", String(scope.layer_max));
+  if (scope.layers?.length) q.set("layers", scope.layers.join(","));
+  for (const f of scope.filters ?? []) q.append("f", f);
+  if (cols?.length) q.set("cols", cols.join(","));
+  return q;
+}
 export type DatasetNote =
   | { kind: "empty_all"; columns: string }
   | { kind: "empty_layers"; columns: string; layers: string }
@@ -295,7 +325,11 @@ export type AgentResult = { result_id: string; sql: string; columns: string[]; r
 
 /** A sheet and range an answer was read from. */
 /** In a project's answers, `workbook_id` names the file the range is in. */
-export type Provenance = { sheet: string; range: string; table_title?: string; card_id?: string; workbook?: string; workbook_id?: string };
+export type Provenance = {
+  sheet: string; range: string; table_title?: string; card_id?: string; workbook?: string; workbook_id?: string;
+  /** A dataset's source: the rows the query read, which the data browser can open. */
+  dataset?: DatasetSource;
+};
 
 /** How a result was computed, read from its SQL by SheetIR (sheetir/agent/method.py), not written by the model. */
 export type AnswerMethod = {
@@ -618,6 +652,15 @@ export const api = {
   docFileUrl: (id: string, doc: string, page?: number | null) =>
     `${BASE}/api/projects/${id}/docs/${doc}/file${page ? `#page=${page}` : ""}`,
   datasetSummary: (id: string) => call<DatasetSummary>(`/api/workbooks/${id}/summary`),
+  /** The data browser: a dataset's files, a page of its rows, and the rows that meet the filters as CSV. */
+  datasetFileList: (id: string) => call<DatasetFiles>(`/api/workbooks/${id}/files`),
+  datasetRows: (id: string, scope: DatasetScope, cols: string[], offset: number, limit = 100) => {
+    const q = scopeParams(scope, cols);
+    q.set("offset", String(offset));
+    q.set("limit", String(limit));
+    return call<DatasetRows>(`/api/workbooks/${id}/rows?${q}`);
+  },
+  datasetRowsCsvUrl: (id: string, scope: DatasetScope) => `${BASE}/api/workbooks/${id}/rows.csv?${scopeParams(scope)}`,
   /** A dataset is uploaded in steps: start, files in batches (with their paths in the chosen folder), finish. */
   startDataset: () => call<{ upload: string }>("/api/datasets", { method: "POST" }),
   datasetFiles: (upload: string, files: File[]) => {

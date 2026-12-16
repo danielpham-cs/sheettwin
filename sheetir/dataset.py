@@ -355,6 +355,7 @@ def write_catalog(folder: Path, name: str) -> dict:
 
 def summary(folder: Path) -> dict:
     """What the UI shows for a dataset in place of a workbook's structure."""
+    from .dataset_rows import groups_of  # the data browser's column groups (dataset_rows imports this module)
     data = json.loads((folder / CATALOG_FILE).read_text(encoding="utf-8"))
     card = data["cards"][0]
     cols = {c["name"]: c for c in card["columns"]}
@@ -362,7 +363,7 @@ def summary(folder: Path) -> dict:
     return {"kind": KIND, "table": TABLE, "stats": data["stats"], "built_at": data.get("built_at"),
             "parts": data["dataset"]["parts"], "layers": data["dataset"]["layers"], "warnings": card["warnings"],
             "notes": data["dataset"].get("notes", []),
-            "description": card["description"], "dictionary": bool(dictionary),
+            "description": card["description"], "dictionary": bool(dictionary), "groups": groups_of(folder),
             "columns": [{**c, "unit": cols.get(c["name"], {}).get("unit"),
                          "label": (dictionary.get(c["name"]) or {}).get("label"),
                          "definition": (dictionary.get(c["name"]) or {}).get("definition"),

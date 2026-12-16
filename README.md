@@ -591,6 +591,17 @@ query agent use it unchanged; its card warns the agent about columns empty for w
   in different ways (use the one asked for, or the first, and say which), leave out 0 where it means nothing was
   measured, and answer "per layer" with one value per layer, a summary and a line chart. A question that asks per
   layer (or part) and gets an answer from no query grouped that way goes back to the model once.
+- **Data browser**: the dataset view has three tabs, *Overview*, *Browse rows* and *Columns*. *Browse rows* lists the
+  files (rows, share of zeros) and shows a file's rows with their line in the file, by groups of columns
+  (`sheetir/dataset_rows.py` groups them by what tells them apart: melt pool at threshold 80, LWI powder view, …).
+  A row that does not meet the filters stays, struck through. The rows that meet them download as CSV.
+  `GET /api/workbooks/{id}/files`, `GET /api/workbooks/{id}/rows` and `rows.csv` (`file`, `part`, `layer_min`,
+  `layer_max`, `layers=7,9`, `f=column:op:number` with op `eq ne gt ge lt le`, `cols`, `offset`, `limit`); a filter
+  is a column, a comparison and a number, checked against the table's columns, never SQL.
+- **Sources you can open**: an answer's source for a dataset is the rows its query read
+  (`sheetir/agent/provenance.py`: the layers, part or file it kept and its comparisons of a column with a number),
+  for example *part01 · layer 7 · c11_melt_pool_length_t80 > 0*. Clicking it opens those rows in the browser. A
+  condition it cannot show (an OR, two columns compared) is left out, and the browser says so.
 - **How it was computed**: every agent answer shows, read from its SQL by SheetIR rather than written by the model
   (`sheetir/agent/method.py`), the columns used (in words, with unit and definition), the rows kept and the grouping.
   The number check only proves that the answer's figures came from a query; this shows whether it was the right one.

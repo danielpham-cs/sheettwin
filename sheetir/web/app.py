@@ -40,7 +40,7 @@ from pydantic import BaseModel
 
 from .. import __version__, explain, fixes
 from .. import dataset as datasets
-from .. import dictionary
+from .. import dataset_rows, dictionary
 from ..dataset import DatasetError
 from ..agent.loop import answer as agent_answer
 from ..agent.tools import jsonable
@@ -359,6 +359,69 @@ def _dataset_folder(wid: str) -> Path:
     if not datasets.is_dataset(folder):
         raise HTTPException(409, {"kind": "not_a_dataset", "message": "only a dataset has a column dictionary"})
     return folder
+
+
+# ---- a dataset's rows: the data browser ----------------------------------------------------------------------------------
+
+def _dataset_folder(wid: str) -> Path:
+    folder = _folder(wid)
+    if not datasets.is_dataset(folder):
+        raise HTTPException(409, {"kind": "not_a_dataset", "message": "only a dataset has rows to browse"})
+    return folder
+
+
+def _rows_query(file: str | None, part: int | None, layer_min: int | None, layer_max: int | None,
+                layers: str | None, f: list[str]) -> dataset_rows.Query:
+    try:
+        return dataset_rows.Query(
+            file=file, part=part, layer_min=layer_min, layer_max=layer_max,
+            layers=[int(x) for x in layers.split(",") if x.strip()] if layers else [],
+            filters=[dataset_rows.Filter.parse(x) for x in f])
+    except ValueError as e:
+        raise HTTPException(400, {"kind": "bad_query", "message": str(e)}) from e
+
+
+@app.get("/api/workbooks/{wid}/files")
+def dataset_files(wid: str):
+    """A dataset's files: part, layer, rows, and the share of 0 in the column its warnings name (zero_column)."""
+    return dataset_rows.files(_dataset_folder(wid))
+
+
+@app.get("/api/workbooks/{wid}/rows")
+def dataset_rows_page(wid: str, file: str | None = None, part: int | None = None, layer_min: int | None = None,
+                      layer_max: int | None = None, layers: str | None = None, cols: str | None = None,
+                      f: list[str] = Query(default=[]), offset: int = 0, limit: int = 100):
+    """A page of a dataset's rows in the files picked (file, part, layer_min/layer_max, layers=7,9), each with its file,
+    its line in that file and whether it meets the filters (f=column:op:number, op one of eq ne gt ge lt le). The
+    rows that do not are kept, marked kept: false, so the browser can show them struck through."""
+    q = _rows_query(file, part, layer_min, layer_max, layers, f)
+    try:
+        return dataset_rows.browse(_dataset_folder(wid), q, [c for c in (cols or "").split(",") if c], offset, limit)
+    except dataset_rows.RowsError as e:
+        raise HTTPException(400, {"kind": "bad_query", "message": str(e)}) from e
+
+
+@app.get("/api/workbooks/{wid}/rows.csv")
+def dataset_rows_csv(wid: str, file: str | None = None, part: int | None = None, layer_min: int | None = None,
+                     layer_max: int | None = None, layers: str | None = None, cols: str | None = None,
+                     f: list[str] = Query(default=[])):
+    """The rows that meet the filters, as CSV (file, line, layer, then the columns)."""
+    folder = _dataset_folder(wid)
+    q = _rows_query(file, part, layer_min, layer_max, layers, f)
+    columns = [c for c in (cols or "").split(",") if c]
+    try:
+        stream = dataset_rows.export(folder, q, columns)
+        first = next(stream)  # a bad column or filter fails here, before the response starts
+    except dataset_rows.RowsError as e:
+        raise HTTPException(400, {"kind": "bad_query", "message": str(e)}) from e
+    name = json.loads((folder / "source.json").read_text(encoding="utf-8"))["name"]
+    safe = re.sub(r"[^\w.-]+", "_", name) or "dataset"
+
+    def body():
+        yield first
+        yield from stream
+    return StreamingResponse(body(), media_type="text/csv; charset=utf-8",
+                             headers={"Content-Disposition": f'attachment; filename="{safe}_rows.csv"'})
 
 
 @app.get("/api/workbooks/{wid}/dictionary")
