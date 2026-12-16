@@ -259,3 +259,26 @@ def test_a_question_over_all_layers_is_not_sent_back(tmp_path):
                         {"thought": "", "tool": "final_answer", "args": {"answer": f"平均 {v} mm。", "result_ids": ["r1"]}})
     r = answer("平均熔池長度是多少？", h, llm, lang="zh")
     assert [s.tool for s in r.steps] == ["run_sql", "final_answer"] and r.chart is None
+
+
+def test_a_fix_of_the_numbers_does_not_use_up_the_send_back_for_the_grouping(tmp_path):
+    """As qwen3 did: an unchecked number first (sent back), then the same one figure over every layer (sent back for
+    the grouping, which is a problem of its own), then the per-layer query."""
+    h = _measurements(tmp_path)
+    overall = "SELECT ROUND(AVG(c02_melt_pool_length_t80), 4) AS v FROM measurements WHERE c02_melt_pool_length_t80 > 0"
+    per_layer = ("SELECT layer, ROUND(AVG(c02_melt_pool_length_t80), 4) AS avg_len FROM measurements "
+                 "WHERE c02_melt_pool_length_t80 > 0 GROUP BY layer ORDER BY layer")
+    con = h.connect()
+    v = con.execute(overall).fetchone()[0]
+    con.close()
+    llm = ScriptedAgent(
+        {"thought": "", "tool": "run_sql", "args": {"sql": overall}},
+        {"thought": "", "tool": "final_answer", "args": {"answer": f"平均 {v} mm，共 98765 列。", "result_ids": ["r1"]}},
+        {"thought": "", "tool": "final_answer", "args": {"answer": f"平均 {v} mm，共 {h.cards[0].row_count} 列。",
+                                                          "result_ids": ["r1"]}},
+        {"thought": "", "tool": "run_sql", "args": {"sql": per_layer}},
+        {"thought": "", "tool": "final_answer", "args": {"answer": f"整體平均 {v} mm。", "result_ids": ["r1", "r2"]}})
+    r = answer("每層平均熔池長度是多少？", h, llm, lang="zh")
+    errors = [s.result.get("error", "") for s in r.steps if s.tool == "final_answer"]
+    assert "98765" in errors[0] and "GROUP BY layer" in errors[1] and errors[2] == ""
+    assert r.chart and r.chart["x"] == "layer" and r.grounded  # the dataset's row count is SheetIR's, so it is checked

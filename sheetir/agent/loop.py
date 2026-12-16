@@ -82,16 +82,19 @@ def answer(question: str, catalog, llm, settings: Settings | None = None, lang: 
     counts as grounded, as one from the question does. `whatif`: the what-if tools (sheetir.agent.whatif_tools),
     whose results are cited like query results."""
     s = settings or get_settings()
-    asked = f"{question}\n{context}" if context else question  # what the answer's numbers may come from, besides results
+    datasets = datasets_prompt(catalog.cards)
+    # what the answer's numbers may come from, besides results: the question, the project's documents, and what
+    # SheetIR itself says of a dataset (its row count, the share of zeros in a warning)
+    asked = "\n".join(x for x in (question, context, datasets) if x)
     t_start = time.perf_counter()
     lang = question_language(question, lang)
     tools = Toolbox(catalog, s, whatif)
     messages = [{"role": "system", "content": system_prompt(catalog.summary(), lang, s.agent.max_rows_to_llm, context,
                                                             whatif.prompt() if whatif is not None else "",
-                                                            datasets_prompt(catalog.cards))},
+                                                            datasets)},
                 {"role": "user", "content": f"Question: {question}"}]
     steps: list[Step] = []
-    corrected = False
+    sent_back: set[str] = set()  # kinds of problem already sent back to the model
     stopped = None
     final = None
     try:
@@ -107,9 +110,13 @@ def answer(question: str, catalog, llm, settings: Settings | None = None, lang: 
             if action.tool == "final_answer":
                 text = str(action.args.get("answer") or "").strip()
                 rids = [r for r in (action.args.get("result_ids") or []) if r in tools.results]
-                problem = _check(asked, text, rids, tools) or _per_group(question, catalog, tools)
-                if problem and not corrected:
-                    corrected = True
+                # each kind of problem goes back to the model once: a fix of the numbers must not use up the
+                # chance to fix the grouping
+                problems = [(k, p) for k, p in (("numbers", _check(asked, text, rids, tools)),
+                                                ("per_group", _per_group(question, catalog, tools))) if p]
+                kind, problem = next(((k, p) for k, p in problems if k not in sent_back), (None, None))
+                if problem:
+                    sent_back.add(kind)
                     result = {"error": problem}
                     steps.append(Step(n=n, thought=action.thought, tool="final_answer", args=jsonable(action.args),
                                       result=result, seconds=round(time.perf_counter() - t0, 2)))
