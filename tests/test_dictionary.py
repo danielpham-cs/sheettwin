@@ -38,9 +38,24 @@ def test_the_nist_tables_give_all_40_columns():
 def test_column_names_keep_the_number():
     entries = dictionary.from_pages(_nist_pages())
     names = dictionary.column_names(entries, 40)
-    assert names[:2] == ["c01_part_number", "c02_build_time"] and names[13] == "c14_melt_pool_length"
+    assert names[:2] == ["c01_part_number", "c02_build_time"] and names[13] == "c14_melt_pool_length_t100"
     assert len(set(names)) == 40
     assert dictionary.column_names([], 3) == ["c01", "c02", "c03"]
+
+
+def test_columns_with_the_same_name_get_what_tells_them_apart():
+    """Three thresholds of the melt pool length, 18 LWI pixel values (view, light, filter) and three XCT values: the
+    definitions say which is which, and the name says it too, so a query cannot take one for another."""
+    names = dictionary.column_names(dictionary.from_pages(_nist_pages()), 40)
+    assert names[10:19] == [f"c{i}_melt_pool_{q}_t{t}" for t, base in ((80, 11), (100, 14), (120, 17))
+                            for i, q in zip(range(base, base + 3), ("length", "width", "area"))]
+    assert names[19:22] == ["c20_lwi_pixel_value_powder_leda_original", "c21_lwi_pixel_value_powder_leda_3x3",
+                            "c22_lwi_pixel_value_powder_leda_5x5"]  # the same word for both orders of the words
+    assert names[28] == "c29_lwi_pixel_value_exposure_leda_original" and names[33] == "c34_lwi_pixel_value_exposure_ledb_5x5"
+    assert names[37:] == ["c38_xct_voxel_value_original", "c39_xct_voxel_value_3x3x3", "c40_xct_voxel_value_5x5x5"]
+    assert names[2] == "c03_command_laser_position_in_x_axis"  # a name of its own is left as it is
+    same = [{"index": 1, "label": "Size", "definition": "as measured"}, {"index": 2, "label": "Size", "definition": "as measured"}]
+    assert dictionary.column_names(same, 2) == ["c01_size", "c02_size"]  # nothing tells them apart: the number does
 
 
 def _dataset(tmp_path) -> Path:
@@ -62,6 +77,7 @@ def test_apply_renames_the_columns_and_gives_the_card_units(tmp_path):
     assert list(cols)[3:] == ["c01_part_number", "c02", "c03_melt_pool_length", "c04"]
     assert cols["c03_melt_pool_length"].unit == "mm" and "threshold 80" in cols["c03_melt_pool_length"].description
     assert "spec.pdf p.5" in cols["c03_melt_pool_length"].description
+    assert cols["c03_melt_pool_length"].definition == "threshold 80"
     assert h.connect().execute("SELECT MAX(c03_melt_pool_length) FROM measurements").fetchone()[0] == pytest.approx(0.4)
     dictionary.clear(folder)
     assert [c.name for c in CatalogHandle.open(folder).cards[0].columns][3:] == ["c01", "c02", "c03", "c04"]

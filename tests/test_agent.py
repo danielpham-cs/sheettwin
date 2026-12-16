@@ -164,3 +164,65 @@ def test_or_without_parentheses_gets_a_hint(cat):
         assert not any("parentheses" in h for h in r.get("hints", []))
     finally:
         tb.close()
+
+
+# ---- measurement datasets: the model sees every column's definition and the rules for such data ------------------------
+
+def _measurements(tmp_path):
+    from sheetir import dataset, dictionary
+    src = tmp_path / "src" / "X4" / "part01"
+    src.mkdir(parents=True)
+    for layer in (1, 2, 3):
+        rows = [f"1,{0 if i == 0 else 0.2 + 0.01 * i + 0.001 * layer:g},{0 if i == 0 else 0.18 + 0.01 * i:g}"
+                for i in range(8)]
+        (src / f"L{layer:04d}.csv").write_text("\n".join(rows) + "\n")
+    res = dataset.import_folder(tmp_path / "data", src.parent)
+    folder = tmp_path / "data" / res["id"]
+    dictionary.apply(folder, [
+        {"index": 1, "label": "Part number", "unit": "N/A", "definition": "Same as scanning order", "page": 12},
+        {"index": 2, "label": "Melt pool length", "unit": "mm", "definition": "Major axis, threshold 80", "page": 12},
+        {"index": 3, "label": "Melt pool length", "unit": "mm", "definition": "Major axis, threshold 100", "page": 12}],
+        "spec.pdf")
+    from sheetir.catalog.store import CatalogHandle
+    return CatalogHandle.open(folder)
+
+
+def test_a_dataset_is_described_in_full_in_the_prompt(tmp_path):
+    from sheetir.agent.prompts import datasets_prompt
+    h = _measurements(tmp_path)
+    text = datasets_prompt(h.cards)
+    assert "c02_melt_pool_length_t80 [mm]: Melt pool length: Major axis, threshold 80" in text
+    assert "c03_melt_pool_length_t100" in text and "0 means nothing was measured" in text  # the warning
+    assert "never add, average or otherwise combine them" in text and "GROUP BY" in text
+    assert datasets_prompt([]) == ""
+
+
+def test_the_agent_gets_the_dataset_rules_and_a_title_finds_the_table(tmp_path):
+    h = _measurements(tmp_path)
+    class Recording(ScriptedAgent):
+        def chat_json(self, messages, schema, **kw):
+            self.system = messages[0]["content"]
+            return super().chat_json(messages, schema, **kw)
+
+    llm = Recording(
+        {"thought": "", "tool": "describe_table", "args": {"card_id": h.cards[0].title}},
+        {"thought": "", "tool": "run_sql", "args": {"sql": "SELECT layer, AVG(c02_melt_pool_length_t80) FILTER "
+         "(WHERE c02_melt_pool_length_t80 > 0) AS avg_len FROM measurements GROUP BY layer ORDER BY layer"}},
+        {"thought": "", "tool": "final_answer", "args": {"answer": "第 1 到 3 層。", "result_ids": ["r1"]}})
+    r = answer("每層平均熔池長度是多少？", h, llm, lang="zh")
+    assert "Measurement datasets" in llm.system
+    assert "error" not in r.steps[0].result  # "part01" is the dataset's title, not its card id
+    m = r.method[0]
+    assert [c["name"] for c in m["columns"]][:2] == ["layer", "c02_melt_pool_length_t80"]
+    col = m["columns"][1]
+    assert (col["label"], col["unit"], col["definition"]) == ("Melt pool length", "mm", "Major axis, threshold 80")
+    assert m["filters"] == ["c02_melt_pool_length_t80 > 0"] and m["group_by"] == ["layer"]
+
+
+def test_method_reads_where_filter_and_grouping(cat):
+    from sheetir.agent.method import method
+    m = method(cat, "SELECT period, SUM(doanh_thu) AS s FROM v_fam_dt WHERE period IN ('T1', 'T2') AND doanh_thu > 0 "
+                    "GROUP BY period HAVING SUM(doanh_thu) > 10", ["v_fam_dt"])
+    assert m["filters"] == ["period IN ('T1', 'T2')", "doanh_thu > 0", "SUM(doanh_thu) > 10"]
+    assert m["group_by"] == ["period"] and m["measures"] == ["SUM(doanh_thu) AS s"]
+    assert method(cat, "not sql at all ((", []) is None

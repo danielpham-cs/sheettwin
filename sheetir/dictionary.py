@@ -137,13 +137,68 @@ def _slug(text: str, limit: int = 32) -> str:
     return re.sub(r"[^0-9a-z]+", "_", (text or "").lower())[:limit].strip("_")
 
 
+# words that say how a value was taken, not which variant it is ("3x3 mean filter applied" -> 3x3)
+_FILLER = {"with", "of", "the", "and", "in", "on", "at", "for", "to", "by", "after", "value", "values", "applied",
+           "filter", "filtered", "mean", "view"}
+_ABBREV = {"threshold": "t"}
+MAX_SUFFIX = 24
+
+
+def _words(text: str) -> list[str]:
+    """Lower-case words of a definition, with 3 × 3 × 3 kept as one word (3x3x3)."""
+    t = (text or "").lower().replace("×", "x")
+    t = re.sub(r"(?<=\d)\s*x\s*(?=\d)", "x", t)
+    return re.findall(r"[0-9a-z]+", t)
+
+
+def _suffixes(group: list[dict]) -> dict[int, str]:
+    """What tells apart columns with the same name, from their definitions: the words not every one of them has
+    ("threshold 80" -> t80, "LED A" -> leda, "3×3 mean filter" -> 3x3), one word for words that always come together
+    (powder view after spreading -> powder). {index: suffix}; empty when the definitions do not differ."""
+    words = {e["index"]: _words(e.get("definition") or "") for e in group}
+    members = {}
+    for i, ws in words.items():
+        for w in set(ws):
+            members.setdefault(w, set()).add(i)
+    everyone = set(words)
+    rep: dict[frozenset, str] = {}  # one word for words that always come together, the same for every column
+    for i in sorted(words):
+        for w in words[i]:
+            rep.setdefault(frozenset(members[w]), w)
+    out = {}
+    for i, ws in words.items():
+        parts = []
+        for k, w in enumerate(ws):
+            if members[w] == everyone or w in _FILLER or rep[frozenset(members[w])] != w or w in parts:
+                continue
+            prev = ws[k - 1] if k else ""
+            if (len(w) == 1 or w.isdigit()) and prev and members[prev] == everyone and prev not in _FILLER:
+                w = _ABBREV.get(prev, prev) + w  # "threshold 80" -> t80, "led a" -> leda: the number alone says little
+            if w not in parts:
+                parts.append(w)
+        out[i] = "_".join(parts)[:MAX_SUFFIX].strip("_")
+    return out if len(set(out.values())) > 1 else {}
+
+
 def column_names(entries: list[dict], ncol: int) -> list[str]:
-    """c11_melt_pool_length for a named column, c11 otherwise; the number keeps names unique and traceable."""
+    """c11_melt_pool_length for a named column, c11 otherwise; the number keeps names unique and traceable. Columns
+    with the same name get what tells them apart from their definitions: c11_melt_pool_length_t80,
+    c14_melt_pool_length_t100, so a query (or a person) cannot take one for another."""
     width = max(2, len(str(ncol)))
     by = {e["index"]: e for e in entries}
+    groups: dict[str, list[dict]] = {}
+    for i, e in by.items():
+        if _slug(e["label"]):
+            groups.setdefault(_slug(e["label"]), []).append(e)
+    suffix = {}
+    for group in groups.values():
+        if len(group) > 1:
+            suffix.update(_suffixes(group))
     out = []
     for i in range(1, ncol + 1):
         slug = _slug(by[i]["label"]) if i in by else ""
+        if slug and suffix.get(i):
+            slug = f"{slug}_{suffix[i]}"
         out.append(f"c{i:0{width}d}_{slug}" if slug else f"c{i:0{width}d}")
     return out
 

@@ -85,7 +85,7 @@ class AgentSettings(_Section):
     thinking: bool = False
     sql_timeout_s: float = 10
     max_rows_to_llm: int = 30
-    max_rows_return: int = 200
+    max_rows_return: int = 1000
     search_k: int = 8
 
 

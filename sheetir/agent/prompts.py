@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from ..dataset import is_dataset_card
 from ..understand import LANGUAGE_NAME
 
 SYSTEM = """You are a data analyst answering questions about an Excel workbook that has already been converted into
@@ -55,11 +56,59 @@ NEEDS_RESULT = ("Your answer states figures but cites no query result. Run the q
                 "final_answer with its result_ids.")
 
 
-def system_prompt(summary: str, lang: str, rows_to_llm: int, context: str = "", tools: str = "") -> str:
+DATASETS = """Measurement datasets
+{tables} {are} measurement data: many CSV files read into one table, one row per measured point, with the file in
+`source_file`, its folder's number in `part` and its file's number in `layer`. Every column is described here, with
+the warnings about the data, so describe_table is not needed for {them}.
+
+{cards}
+
+Rules for measurement datasets (where they differ from the rules above, these apply):
+- Choose a column by its definition, not by its name. Several columns can measure the same quantity in different ways
+  (another threshold, filter or light): never add, average or otherwise combine them. Use the one the question asks
+  for; when it does not say, use the first of them, say in the answer which one you used (its definition, such as
+  "threshold 80") and that the others exist.
+- Follow the warnings. Where 0 means nothing was measured, leave those rows out of averages, minimums and
+  distributions (WHERE col > 0, or AVG(col) FILTER (WHERE col > 0)) and say so in the answer. Where a column is
+  empty in some layers, say which layers the figure covers.
+- "Per layer", "每層", "for each part" and the like ask for one value per group: GROUP BY that column and ORDER BY
+  it. Lead the answer with what sums the groups up, computed in SQL (the figure over all of them, and the lowest and
+  highest with their layer), chart the per-group result with make_chart (a line over layers) and pass its chart_id
+  to final_answer. Do not list every group.
+- The data come from files and layers, not sheets: say which dataset and which layers the figures cover. Give the
+  unit of every figure (mm, mm2, W, …) from the column descriptions."""
+
+
+def _dataset_card(c) -> str:
+    lines = [f'Table {c.sql_name} ("{c.title}", {c.row_count} rows). {c.description}', "Columns:"]
+    for x in c.columns:
+        unit = f" [{x.unit}]" if x.unit and x.unit not in ("N/A", "NA", "-") else ""
+        lines.append(f"- {x.name}{unit}: {x.description}")
+    if c.warnings:
+        lines.append("Warnings:")
+        lines += [f"- {w}" for w in c.warnings]
+    return "\n".join(lines)
+
+
+def datasets_prompt(cards) -> str:
+    """The datasets among `cards` in full (columns, units, definitions, warnings) and how to query them; "" when there
+    are none. A dataset's meaning is in its column definitions, which the model must not have to find on its own."""
+    found = [c for c in cards if is_dataset_card(c)]
+    if not found:
+        return ""
+    one = len(found) == 1
+    return DATASETS.format(tables=" and ".join(c.sql_name for c in found), are="is" if one else "are",
+                           them="it" if one else "them", cards="\n\n".join(_dataset_card(c) for c in found))
+
+
+def system_prompt(summary: str, lang: str, rows_to_llm: int, context: str = "", tools: str = "",
+                  datasets: str = "") -> str:
     """`context`: the project's instructions and documents (sheetir.web.knowledge), after the rules. `tools`: more
-    tools and their rules (the what-if tools, sheetir.agent.whatif_tools)."""
+    tools and their rules (the what-if tools, sheetir.agent.whatif_tools). `datasets`: datasets_prompt()."""
     rule = f"Answer in {LANGUAGE_NAME.get(lang, 'English')}, the language of the question."
     prompt = SYSTEM.format(summary=summary, rows_to_llm=rows_to_llm, language_rule=rule)
+    if datasets:
+        prompt = f"{prompt}\n\n{datasets}"
     if tools:
         prompt = f"{prompt}\n\n{tools}"
     return f"{prompt}\n\n{context}" if context else prompt

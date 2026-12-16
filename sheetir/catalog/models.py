@@ -32,6 +32,7 @@ class ColumnDesc(BaseModel):
     unit: str | None = None
     dtype: str | None = None
     display_name: str | None = None
+    definition: str | None = None      # what the column holds, from a document (datasets: sheetir/dictionary.py)
 
 
 class CatalogCard(BaseModel):

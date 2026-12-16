@@ -31,6 +31,7 @@ from .catalog.models import CatalogCard, ColumnDesc
 from .catalog.store import CATALOG_FILE, DB_FILE, PIPELINE_VERSION, _replace
 
 KIND = "dataset"
+CARD_ID = "dataset"  # the card of a dataset; in a project catalog it becomes <file alias>__dataset
 TABLE = "measurements"
 RAW = "raw"
 DICTIONARY = "dictionary.json"
@@ -290,7 +291,8 @@ def write_catalog(folder: Path, name: str) -> dict:
                                 if n and 0.001 <= stats[c]["zeros"] / n <= 0.5 and (stats[c]["_min_nonzero"] or 0) > 0
                                 else None):
         warnings.append(f"{_span(group)} {verb(group)} exactly 0 in {share}% of rows while the other values are above "
-                        "0: say whether an average leaves those rows out")
+                        "0, so 0 means nothing was measured: leave those rows out of averages and minimums "
+                        f"(WHERE ... > 0) and say so")
         notes.append({"kind": "zeros", "columns": _span(group), "share": share})
     for value, group in _groups(cols, lambda c: stats[c]["min"] if stats[c]["count"] == n and n
                                 and stats[c]["min"] == stats[c]["max"] else None):
@@ -309,7 +311,7 @@ def write_catalog(folder: Path, name: str) -> dict:
             if d.get("source"):
                 text += f" (from {d['source']})"
             return ColumnDesc(name=c, description=f"{text}. {rng}", unit=d.get("unit"), dtype="float",
-                              display_name=d.get("label"))
+                              display_name=d.get("label"), definition=d.get("definition") or None)
         return ColumnDesc(name=c, description=f"column {cols.index(c) + 1} of the files; not named yet. {rng}",
                           dtype="float")
 
@@ -329,7 +331,7 @@ def write_catalog(folder: Path, name: str) -> dict:
                       ", not named yet: their meaning is in the project's documents.")
                    + (" " + " ".join(f"Also: {w}." for w in extra) if extra else ""))
     card = CatalogCard(
-        card_id="dataset", sql_name=TABLE, title=name, description=description, columns=described_cols,
+        card_id=CARD_ID, sql_name=TABLE, title=name, description=description, columns=described_cols,
         row_count=n, sample_rows=[{k: (round(v, 6) if isinstance(v, float) else v) for k, v in r.items()}
                                   for r in sample],
         sources=[{"sheet": folders.get(p) or name, "range": f"{nf} files, layers {a}–{b}", "value": str(p),
@@ -456,6 +458,11 @@ def import_folder(data: Path, src: Path, name: str | None = None) -> dict:
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(p, dst)
     return finish(data, stage, name or src.name)
+
+
+def is_dataset_card(card) -> bool:
+    """Whether a catalog card (sheetir.catalog.models.CatalogCard) is a dataset's, alone or in a project catalog."""
+    return card.card_id == CARD_ID or card.card_id.endswith("__" + CARD_ID)
 
 
 def is_dataset(folder: Path) -> bool:

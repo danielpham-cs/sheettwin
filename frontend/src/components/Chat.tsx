@@ -12,7 +12,7 @@ import {
   Bar, BarChart, CartesianGrid, Cell, Legend, Line, LineChart, Pie, PieChart, ResponsiveContainer, Scatter, ScatterChart,
   Tooltip, XAxis, YAxis,
 } from "recharts";
-import { api, type AgentChart, type AgentStep, type ChatMessage, type LlmStatus, type Project, type Provenance, type Summary, type Workbook } from "@/lib/api";
+import { api, type AgentChart, type AgentStep, type AnswerMethod, type ChatMessage, type LlmStatus, type Project, type Provenance, type Summary, type Workbook } from "@/lib/api";
 import { cellTitle, humanizeProse, niceLabel, wordsFor } from "@/lib/labels";
 import type { ChatControls } from "@/components/ChatList";
 import { ProjectBadge, projectName } from "@/components/ProjectMenu";
@@ -185,9 +185,13 @@ function ChartBlock({ chart }: { chart: AgentChart }) {
     body = (
       <LineChart data={data}>
         <CartesianGrid stroke={INK.grid} strokeDasharray="3 3" vertical={false} />
-        <XAxis dataKey={chart.x} {...axis} /><YAxis {...axis} width={70} />
+        {/* a trend: the axis spans the values, not 0 to the top, and many points need no dots (250 layers) */}
+        <XAxis dataKey={chart.x} {...axis} minTickGap={16} /><YAxis {...axis} width={70} domain={["auto", "auto"]} />
         {tooltip}{chart.y.length > 1 && <Legend wrapperStyle={{ fontSize: 11 }} />}
-        {chart.y.map((y, i) => <Line key={y} dataKey={y} stroke={CAT[i % CAT.length]} strokeWidth={2} dot={{ r: 2.5 }} />)}
+        {chart.y.map((y, i) => (
+          <Line key={y} dataKey={y} stroke={CAT[i % CAT.length]} strokeWidth={data.length > 60 ? 1.5 : 2}
+            dot={data.length > 60 ? false : { r: 2.5 }} isAnimationActive={data.length <= 60} />
+        ))}
       </LineChart>
     );
   } else {
@@ -208,13 +212,53 @@ function ChartBlock({ chart }: { chart: AgentChart }) {
   );
 }
 
-/** The agent's answer: model and number check, its chart, the sheets it read, and its steps. */
+/** How the answer's results were computed, as SheetIR read it from the queries: columns (in words, with unit and
+ * definition), the rows kept, and the grouping. A reader can check the query without reading SQL. */
+function MethodBlock({ methods }: { methods: AnswerMethod[] }) {
+  const { t } = useI18n();
+  const a = t.chat.agent;
+  const shown = methods.filter((m) => m.columns.length || m.filters.length || m.group_by.length).slice(0, 3);
+  if (!shown.length) return null;
+  return (
+    <div title={a.methodHint} className="mt-3 rounded-lg border border-white/[0.07] bg-white/[0.02] px-3 py-2 text-xs text-zinc-300">
+      <p className="mb-1 flex items-center gap-1.5 font-medium text-zinc-200"><ListTree className="size-3.5 text-blue-300" />{a.method}</p>
+      {shown.map((m, i) => (
+        <dl key={i} className={`grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 ${i ? "mt-2 border-t border-white/5 pt-2" : ""}`}>
+          {m.columns.length > 0 && (<>
+            <dt className="text-zinc-500">{a.methodColumns}</dt>
+            <dd className="space-y-0.5">
+              {m.columns.map((c) => (
+                <div key={c.name}>
+                  <code className="font-mono text-cyan-100">{c.name}</code>
+                  {c.label && <span className="text-zinc-300"> · {c.label}</span>}
+                  {c.unit && !["N/A", "NA", "-"].includes(c.unit) && <span className="text-zinc-400"> ({c.unit})</span>}
+                  {c.definition && <span className="text-zinc-500"> — {c.definition}</span>}
+                </div>
+              ))}
+            </dd>
+          </>)}
+          {m.filters.length > 0 && (<>
+            <dt className="text-zinc-500">{a.methodFilters}</dt>
+            <dd className="font-mono text-zinc-300">{m.filters.join(" · ")}</dd>
+          </>)}
+          {m.group_by.length > 0 && (<>
+            <dt className="text-zinc-500">{a.methodGroup}</dt>
+            <dd className="font-mono text-zinc-300">{m.group_by.join(", ")}</dd>
+          </>)}
+        </dl>
+      ))}
+    </div>
+  );
+}
+
+/** The agent's answer: model and number check, its chart, how it was computed, the sheets it read, and its steps. */
 function AgentMeta({ meta, onOpenSource }: { meta: NonNullable<Message["meta"]>; onOpenSource: (cell: string, workbook?: string) => void }) {
   const { t } = useI18n();
   const steps = meta.steps ?? [];
   return (
     <>
       {meta.chart && <ChartBlock chart={meta.chart} />}
+      {!!meta.method?.length && <MethodBlock methods={meta.method} />}
       <div className="mt-4 space-y-3 border-t border-white/5 pt-3 text-xs">
         <div className="flex flex-wrap items-center gap-2">
           <span className="flex items-center gap-1.5 rounded-lg bg-blue-500/10 px-2 py-0.5 text-blue-200">

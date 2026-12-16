@@ -576,12 +576,21 @@ query agent use it unchanged; its card warns the agent about columns empty for w
 - **Column dictionary** (`sheetir/dictionary.py`): the columns are named from a table in the project's documents —
   numbered rows under a header with a unit column, such as the X4 description's Tables 1–3 ("11 Melt pool length mm
   Major axis of fitted ellipse, threshold 80"). The dataset view shows what was read, with the page of each row; the
-  user edits and applies it, and the columns become `c11_melt_pool_length` with their unit and definition on the card.
+  user edits and applies it, and the columns become `c11_melt_pool_length_t80` with their unit and definition on the
+  card. Columns with the same name get what tells them apart in their definitions (`_t80`, `_t100`, `_t120` for the
+  three thresholds; `_powder_leda_3x3` for an LWI view, light and filter), so a query cannot take one for another.
   The language model reads the table when the rules miss columns. `POST /workbooks/{id}/dictionary/suggest`,
   `PUT` / `DELETE /workbooks/{id}/dictionary`.
 - **In the UI** a dataset opens on its overview (rows, parts, columns, the warnings, the dictionary) instead of the
   sheet structure; structure, SQL, analysis and twin views say they do not apply (the API answers 409
   `not_applicable`), and chat questions about it always go to the query agent.
+- **What the agent is told**: every column of a dataset (name, unit, definition, value range) and its warnings are in
+  the agent's system prompt, with rules for measurement data: never combine columns that measure the same quantity
+  in different ways (use the one asked for, or the first, and say which), leave out 0 where it means nothing was
+  measured, and answer "per layer" with one value per layer, a summary and a line chart.
+- **How it was computed**: every agent answer shows, read from its SQL by SheetIR rather than written by the model
+  (`sheetir/agent/method.py`), the columns used (in words, with unit and definition), the rows kept and the grouping.
+  The number check only proves that the answer's figures came from a query; this shows whether it was the right one.
 
 Documents: PDF text is read with PDFium (`pypdfium2`; pypdf split kerned words such as "T able 5"), long documents are
 cut page by page, and the passages given to the model carry their page, so answers cite it (Spec.pdf p.12) and the chat

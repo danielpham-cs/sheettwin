@@ -108,8 +108,14 @@ class Toolbox:
                             "row_count": c.row_count, "score": score,
                             **({"low_confidence": True} if c.low_confidence else {})} for c, score in hits]}
 
+    def _by_title(self, key: str):
+        """A card named by its title, as the summary shows it ("part01", or "[file] title" in a project)."""
+        k = key.strip().lower()
+        hits = [c for c in self.cat.cards if c.title.lower() == k or c.title.lower().endswith("] " + k)]
+        return hits[0] if len(hits) == 1 else None
+
     def describe_table(self, card_id: str) -> dict:
-        c = self.cat.card(card_id)
+        c = self.cat.card(card_id) or self._by_title(card_id)
         if c is None:
             return {"error": f"no table {card_id!r}", "hint": "use a card_id or sql_name returned by search_catalog",
                     "known": sorted(x.card_id for x in self.cat.cards)[:40]}

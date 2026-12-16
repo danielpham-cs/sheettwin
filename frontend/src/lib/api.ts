@@ -295,6 +295,14 @@ export type AgentResult = { result_id: string; sql: string; columns: string[]; r
 /** In a project's answers, `workbook_id` names the file the range is in. */
 export type Provenance = { sheet: string; range: string; table_title?: string; card_id?: string; workbook?: string; workbook_id?: string };
 
+/** How a result was computed, read from its SQL by SheetIR (sheetir/agent/method.py), not written by the model. */
+export type AnswerMethod = {
+  columns: { name: string; label?: string | null; unit?: string | null; definition?: string | null }[];
+  filters: string[];
+  group_by: string[];
+  measures: string[];
+};
+
 /** A named group of workbooks; its chat agent sees the tables of all of them. "default" always exists and holds every
  * workbook no other project holds. */
 export type Project = { id: string; name: string; created: string | null; workbooks: string[] };
@@ -316,6 +324,7 @@ export type ChatReply = {
   results?: AgentResult[];
   chart?: AgentChart | null;
   provenance?: Provenance[];
+  method?: AnswerMethod[];
   stopped?: string | null;
   seconds?: number;
   /** In a project chat: the workbook the answer is about, when it is about one (cell ids, structure, issues). */

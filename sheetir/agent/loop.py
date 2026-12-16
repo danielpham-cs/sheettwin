@@ -21,9 +21,11 @@ from ..config import Settings, get_settings
 from ..llm import LLMError
 from ..understand import LANGUAGE_NAME, question_language, text_language, ungrounded_numbers
 from .prompts import (
-    LAST_RESULT, MODEL_FAILED, NEEDS_RESULT, NUMBERS_NOT_FOUND, RESULT_PREFIX, STOPPED, UNVERIFIED_NOTE, system_prompt,
+    LAST_RESULT, MODEL_FAILED, NEEDS_RESULT, NUMBERS_NOT_FOUND, RESULT_PREFIX, STOPPED, UNVERIFIED_NOTE, datasets_prompt,
+    system_prompt,
 )
 from .protocol import AgentAction, Step
+from .method import method
 from .provenance import provenance
 from .tools import Toolbox, jsonable
 
@@ -36,6 +38,7 @@ class AgentResult(BaseModel):
     results: list[dict]            # the run_sql results the answer rests on (rows for display)
     chart: dict | None = None
     provenance: list[dict] = []
+    method: list[dict] = []        # how each result was computed, read from its SQL (method.py)
     steps: list[Step] = []
     grounded: bool = True
     ungrounded: list[str] = []
@@ -73,7 +76,8 @@ def answer(question: str, catalog, llm, settings: Settings | None = None, lang: 
     lang = question_language(question, lang)
     tools = Toolbox(catalog, s, whatif)
     messages = [{"role": "system", "content": system_prompt(catalog.summary(), lang, s.agent.max_rows_to_llm, context,
-                                                            whatif.prompt() if whatif is not None else "")},
+                                                            whatif.prompt() if whatif is not None else "",
+                                                            datasets_prompt(catalog.cards))},
                 {"role": "user", "content": f"Question: {question}"}]
     steps: list[Step] = []
     corrected = False
@@ -167,6 +171,8 @@ def _result(text, lang, used, chart, catalog, steps, missing, stopped, llm, tool
     return AgentResult(
         answer=text, lang=lang,
         results=[{k: r[k] for k in ("result_id", "sql", "columns", "rows", "row_count", "truncated")} for r in used],
-        chart=chart, provenance=provenance(catalog, used), steps=steps, grounded=not missing, ungrounded=missing,
+        chart=chart, provenance=provenance(catalog, used),
+        method=[m for r in used if r.get("sql") for m in [method(catalog, r["sql"], r.get("tables", []))] if m],
+        steps=steps, grounded=not missing, ungrounded=missing,
         stopped=stopped, model=getattr(llm, "model", None), searches=tools.searches, sql_runs=tools.sql_runs,
         seconds=round(time.perf_counter() - t_start, 2))

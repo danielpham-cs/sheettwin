@@ -1182,7 +1182,7 @@ def _agent_reply(question: str, catalog, llm, lang: str, on_step, context: str =
         "reply": r.answer, "cells": [], "source": "agent", "model": r.model, "route": "data", "sql": last_sql,
         "grounded": r.grounded, "ungrounded": r.ungrounded, "steps": [s.model_dump() for s in r.steps],
         "results": [{**x, "rows": x["rows"][:50]} for x in r.results], "chart": r.chart,
-        "provenance": r.provenance, "stopped": r.stopped, "seconds": r.seconds})
+        "provenance": r.provenance, "method": r.method, "stopped": r.stopped, "seconds": r.seconds})
 
 
 def _chat(wid: str, req: ChatRequest, on_step=None, route: str | None = None, context: str = "",
