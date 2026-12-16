@@ -811,7 +811,6 @@ const zh = {
         applied: "這筆已經套用了",
         stillPending: "這筆還在等待核准",
         current: "這就是目前的版本",
-        datasetRevert: "資料集還不支援直接回到舊版本",
       },
       editNote: (via: string): string => via === "fix" ? "在「問題」頁套用了建議的修正，直接存成新版本（不經過核准）。" : "在「問題」頁直接修改儲存格，直接存成新版本（不經過核准）。",
       tree: {
@@ -1717,7 +1716,6 @@ const en: typeof zh = {
         gone: "The file version this record used was removed",
         otherVersion: (v: string) => `Made on ${v}. Open ${v} first, or use "Apply to the current version"`,
         sameVersion: "It was made on the version open now: there is nothing to apply",
-        datasetRevert: "Bringing back an older version of a dataset is not supported yet",
         stale: (made: string, cur: string) => `Proposed on ${made}, but the current version is ${cur}. Use "Propose again" to propose it on ${cur}`,
         notApplied: "Not approved yet, so there is no new version",
         notAppliedEver: "This correction was not applied, so there is no new version",

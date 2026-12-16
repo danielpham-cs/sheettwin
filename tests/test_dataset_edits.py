@@ -92,3 +92,35 @@ def test_a_file_with_a_header_row_is_corrected_on_the_right_line(tmp_path):
     res = E.new_version(tmp_path / "data", folder, {"sensors/a.csv!B2": "9"})
     text = (tmp_path / "data" / res["id"] / "raw" / "sensors" / "a.csv").read_bytes()
     assert text == b"time,flow\r\n0,1\r\n\r\n1,9\r\n2,3\r\n"  # only that value, line endings kept
+
+
+def test_an_older_version_comes_back_and_is_the_newest_again(client, monkeypatch):
+    """Like a workbook's revert: proposed, approved, and the files are the older version's again, so that version is
+    reused (no third copy) and the chat answers from it."""
+    p, wid = _project_with_dataset(client)
+    addr = "X4/part01/L0002.csv!B3"
+    rec = client.post(f"/api/projects/{p}/corrections", json={"workbook": wid, "edits": {addr: "83000"}, "reason": "x"}).json()
+    v2 = client.post(f"/api/projects/{p}/history/{rec['ref']}/approve", json={}).json()["applied_as"]
+    back = client.post(f"/api/projects/{p}/corrections/revert", json={"workbook": v2, "to": wid, "reason": "it was right"})
+    assert back.status_code == 200, back.text
+    back = back.json()
+    assert back["kind"] == "revert" and back["changes"] == {addr: "2200"} and back["params"]["old"] == {addr: "83000"}
+    done = client.post(f"/api/projects/{p}/history/{back['ref']}/approve", json={}).json()
+    assert done["status"] == "approved" and done["applied_as"] == wid  # the very same files: v1 is reused
+    latest = next(e for e in client.get("/api/workbooks").json() if e["name"] == "X4")
+    assert latest["id"] == wid  # most recently made first: v1 is the newest again
+    rows = client.get(f"/api/workbooks/{wid}/rows", params={"file": "X4/part01/L0002.csv", "cols": "c02"}).json()
+    assert rows["rows"][2]["values"] == [2200.0]
+    same = client.post(f"/api/projects/{p}/corrections/revert", json={"workbook": wid, "to": wid, "reason": "x"})
+    assert same.status_code == 400
+
+
+def test_a_missing_value_is_written_as_the_files_write_it(tmp_path):
+    from sheetir import dataset
+    src = tmp_path / "src" / "p"
+    src.mkdir(parents=True)
+    (src / "L0001.csv").write_text("1,NaN\n2,3\n")
+    folder = tmp_path / "data" / dataset.import_folder(tmp_path / "data", src)["id"]
+    assert E.check(folder, {"p/L0001.csv!B2": "NaN"}) == {"p/L0001.csv!B2": ("3", "NaN")}
+    with pytest.raises(E.EditError):
+        E.check(folder, {"p/L0001.csv!B2": "abc"})

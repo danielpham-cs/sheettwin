@@ -669,8 +669,7 @@ def propose_revert(pid: str, req: RevertRequest):
         wb = _workbook(pid, req.workbook)
         web = _web()
         if datasets.is_dataset(web._folder(req.workbook)):
-            raise HTTPException(400, "bringing back an older version of a dataset is not supported yet: correct the "
-                                     "values again, or upload the older files")
+            return _dataset_revert(pid, wb, req)
         old_db = web._db_path(req.to)
         old_rec = provenance.read(web._folder(req.to))
         if old_rec["name"].lower() != wb["name"].lower():
@@ -685,6 +684,26 @@ def propose_revert(pid: str, req: RevertRequest):
         version = next((e["version"] for e in provenance.catalog(web.data_dir()) if e["id"] == req.to), None)
         params = {"reason": req.reason.strip()[:2000], "to": req.to, "to_name": f"v{version}" if version else req.to}
         return _propose(pid, "revert", wb, edits, params, req.by)
+
+
+def _dataset_revert(pid: str, wb: dict, req) -> dict:
+    """Bringing back an older version of a dataset: every value that differs gets the older one. Approved, the files
+    are the older version's again, so that version is reused and becomes the newest (dataset.finish)."""
+    web = _web()
+    old_folder = web._folder(req.to)
+    if provenance.read(old_folder)["name"].lower() != wb["name"].lower() or not datasets.is_dataset(old_folder):
+        raise HTTPException(400, f"{req.to} is not a version of {wb['name']}")
+    d = dataset_edits.diff(web._folder(wb["id"]), old_folder, limit=MAX_EDITS + 1)
+    if d["files"]["added"] or d["files"]["removed"]:
+        raise HTTPException(400, "the versions have different files: upload the older files again instead")
+    if d["truncated"]:
+        raise HTTPException(400, f"more than {MAX_EDITS} values differ: upload the older files again instead")
+    edits = {c["cell"]: c["b"] for c in d["cells"]}
+    if not edits:
+        raise HTTPException(400, "the two versions hold the same values")
+    version = next((e["version"] for e in provenance.catalog(web.data_dir()) if e["id"] == req.to), None)
+    params = {"reason": req.reason.strip()[:2000], "to": req.to, "to_name": f"v{version}" if version else req.to}
+    return _propose(pid, "revert", wb, edits, params, req.by)
 
 
 def _latest(wid: str) -> str | None:

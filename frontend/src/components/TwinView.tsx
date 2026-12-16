@@ -1715,7 +1715,7 @@ function VersionsPanel({ pid, wid, versions, latest, by, onChanged, onOpen, onOp
               </span>
               <span className="mt-0.5 block text-zinc-500">{v.first_uploaded ? new Date(v.first_uploaded).toLocaleString(t.locale, { dateStyle: "short", timeStyle: "short" }) : ""}</span>
             </button>
-            {v.id !== latest?.id && latest?.kind !== "dataset" && (
+            {v.id !== latest?.id && (
               <div className="px-2.5 pb-2">
                 <button onClick={() => { setTarget(v); setDone(null); }} className={`${btnGhost} w-full py-1`}><Undo2 className="size-3.5" />{h.revertTo(v.version)}</button>
               </div>
@@ -1838,7 +1838,7 @@ function VersionBody({ pid, version, wid, latest, onOpen, onRevert, onOpenRecord
             <Action icon={ChevronRight} label={`${h.openVersion} v${version.version}`} onClick={() => onOpen(version.id)}
               why={version.id === wid ? vt.alreadyOpen : null} />
             <Action icon={Undo2} label={h.revertTo(version.version)} onClick={() => onRevert(version)}
-              why={latest?.kind === "dataset" ? h.why.datasetRevert : version.id === latest?.id ? h.why.current : null} />
+              why={version.id === latest?.id ? h.why.current : null} />
           </div>
         </div>
   );

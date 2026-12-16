@@ -62,10 +62,11 @@ def parse(addr: str) -> tuple[str, int, int]:
 
 
 def _value(text) -> str:
-    """The value as it will be written: a number as typed, or empty (no value)."""
+    """The value as it will be written: a number as typed, or no value (empty, or a word the files use for none,
+    such as NaN, kept as written so that bringing back an older version gives back the very same files)."""
     t = "" if text is None else str(text).strip()
     if t in dataset.NULLS:
-        return ""
+        return t
     try:
         float(t)
     except ValueError as e:
