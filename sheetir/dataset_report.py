@@ -254,7 +254,7 @@ TEXT = {
         "kinds": {
             "empty_layers": "{columns} 在第 {layers} 層沒有值：對這些欄位取平均時，只涵蓋其他層。",
             "empty_all": "{columns} 全部沒有值。",
-            "zeros": "{columns} 有 {share}% 的列剛好是 0，而其他值都大於 0：0 代表沒有量到，計算時應排除。",
+            "zeros": "{columns} 有 {share}% 的列剛好是 0，而其他值都大於 0：0 可能代表沒有量到（依資料推斷，文件未說明），計算時應排除。",
             "constant": "{columns} 的值都是 {value}。",
             "negative": "{columns} 有 {rows} 列是負值（最低 {min}），但這欄 99% 以上的值都不小於 0：可能是感測器雜訊或記錄錯誤。",
             "outliers": "{columns} 有 {rows} 列（{share}%）遠離常見範圍（{low} 到 {high} 之外）。",
@@ -287,8 +287,8 @@ TEXT = {
         "kinds": {
             "empty_layers": "{columns} have no value in layer {layers}: averages over them cover the other layers only.",
             "empty_all": "{columns} have no value at all.",
-            "zeros": "{columns} are exactly 0 in {share}% of rows while the other values are above 0: 0 means nothing "
-                     "was measured and should be left out.",
+            "zeros": "{columns} are exactly 0 in {share}% of rows while the other values are above 0: 0 probably means "
+                     "nothing was measured (inferred from the data, not stated in the documents) and should be left out.",
             "constant": "{columns} always hold {value}.",
             "negative": "{columns} is below 0 in {rows} rows (lowest {min}), while at least 99% of its values are not: "
                         "sensor noise or a recording error.",

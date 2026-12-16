@@ -369,7 +369,7 @@ const zh = {
       kinds: {
         empty_layers: (c: string, l: string) => `${c} 在第 ${l} 層沒有值：對這些欄位取平均時，只涵蓋其他層`,
         empty_all: (c: string) => `${c} 全部沒有值`,
-        zeros: (c: string, share: number) => `${c} 有 ${share}% 的列剛好是 0，而其他值都大於 0：0 代表沒有量到，計算時應排除`,
+        zeros: (c: string, share: number) => `${c} 有 ${share}% 的列剛好是 0，而其他值都大於 0：0 可能代表沒有量到（依資料推斷，文件未說明），計算時應排除`,
         constant: (c: string, v: number) => `${c} 的值都是 ${v}`,
         negative: (c: string, n: number, min: number) => `${c} 有 ${n.toLocaleString("zh-TW")} 列是負值（最低 ${min}），但這欄 99% 以上的值都不小於 0：可能是感測器雜訊或記錄錯誤`,
         missing_layers: (part: number, l: string) => `零件 ${part} 缺少第 ${l} 層`,
@@ -1315,7 +1315,7 @@ const en: typeof zh = {
       kinds: {
         empty_layers: (c: string, l: string) => `${c} have no value in layer ${l}: averages over them cover the other layers only`,
         empty_all: (c: string) => `${c} have no value at all`,
-        zeros: (c: string, share: number) => `${c} are exactly 0 in ${share}% of rows while the other values are above 0: 0 means nothing was measured and should be left out`,
+        zeros: (c: string, share: number) => `${c} are exactly 0 in ${share}% of rows while the other values are above 0: 0 probably means nothing was measured (inferred from the data, not stated in the documents) and should be left out`,
         constant: (c: string, v: number) => `${c} always hold ${v}`,
         negative: (c: string, n: number, min: number) => `${c} is below 0 in ${n.toLocaleString("en-US")} rows (lowest ${min}), while at least 99% of its values are not: sensor noise or a recording error`,
         missing_layers: (part: number, l: string) => `Part ${part} has no layer ${l}`,
