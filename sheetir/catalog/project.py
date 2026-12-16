@@ -120,7 +120,7 @@ class ProjectCatalog:
             lines.append(f"- {f['alias']}: {f['name']} ({len(h.cards)} tables; sheets: {', '.join(sheets)})")
         if n <= max_titles:
             lines.append("Tables:")
-            lines += [f"- {c.card_id}: {c.title} (query it as {c.sql_name}; {c.row_count} rows"
+            lines += [f"- {c.card_id}: {c.title} ({c.row_count} rows"
                       f"{', ' + c.time_coverage if c.time_coverage else ''})" for c in self.cards]
         else:
             lines.append("Too many tables to list here: use search_catalog to find the relevant ones.")

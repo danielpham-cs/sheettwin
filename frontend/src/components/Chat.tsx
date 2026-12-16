@@ -188,12 +188,13 @@ function ChartBlock({ chart }: { chart: AgentChart }) {
     body = (
       <LineChart data={data}>
         <CartesianGrid stroke={INK.grid} strokeDasharray="3 3" vertical={false} />
-        {/* a trend: the axis spans the values, not 0 to the top, and many points need no dots (250 layers) */}
-        <XAxis dataKey={chart.x} {...axis} minTickGap={16} /><YAxis {...axis} width={70} domain={["auto", "auto"]} />
+        {/* measurements over layers: the axis spans the values, not 0 to the top, and 250 points need no dots */}
+        <XAxis dataKey={chart.x} {...axis} {...(chart.dataset ? { minTickGap: 16 } : {})} />
+        <YAxis {...axis} width={70} {...(chart.dataset ? { domain: ["auto", "auto"] as [string, string] } : {})} />
         {tooltip}{chart.y.length > 1 && <Legend wrapperStyle={{ fontSize: 11 }} />}
         {chart.y.map((y, i) => (
-          <Line key={y} dataKey={y} stroke={CAT[i % CAT.length]} strokeWidth={data.length > 60 ? 1.5 : 2}
-            dot={data.length > 60 ? false : { r: 2.5 }} isAnimationActive={data.length <= 60} />
+          <Line key={y} dataKey={y} stroke={CAT[i % CAT.length]} strokeWidth={chart.dataset && data.length > 60 ? 1.5 : 2}
+            dot={chart.dataset && data.length > 60 ? false : { r: 2.5 }} isAnimationActive={!chart.dataset || data.length <= 60} />
         ))}
       </LineChart>
     );

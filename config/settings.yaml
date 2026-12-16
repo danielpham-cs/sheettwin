@@ -52,7 +52,7 @@ agent:
   thinking: false
   sql_timeout_s: 10
   max_rows_to_llm: 30
-  max_rows_return: 1000   # a result kept for charts and the UI: one row per layer of a 250-layer part, and more
+  max_rows_return: 200
   search_k: 8
 
 paths:

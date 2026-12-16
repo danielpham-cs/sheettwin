@@ -26,9 +26,11 @@ from sqlglot import exp
 
 from ..clean.units import MONEY_FACTOR
 from ..config import Settings, get_settings
+from ..dataset import is_dataset_card
 from .sql_guard import SQLRejected, check_sql, run_sql
 
 CHART_TYPES = ("bar", "line", "pie", "scatter")
+DATASET_MAX_ROWS = 1000  # a result over a dataset keeps this many rows: one per layer of a 250-layer part, and more
 
 
 def jsonable(v):
@@ -66,6 +68,9 @@ class Toolbox:
         self.results: dict[str, dict] = {}
         self.charts: dict[str, dict] = {}
         self.searches: list[list[str]] = []   # card ids each search_catalog call returned (for recall@k)
+        # the tables of measurement datasets (sheetir.dataset): what only they get (more rows kept, extremes, the
+        # data browser) is decided by whether a result reads one; a workbook's results are as they always were
+        self.dataset_tables = {c.sql_name for c in catalog.cards if is_dataset_card(c)}
         self.sql_runs: list[dict] = []        # every run_sql: {sql, ok, error}
 
     @property
@@ -119,9 +124,10 @@ class Toolbox:
                             **({"low_confidence": True} if c.low_confidence else {})} for c, score in hits]}
 
     def _by_title(self, key: str):
-        """A card named by its title, as the summary shows it ("part01", or "[file] title" in a project)."""
+        """A dataset's card named by its title, as the summary shows it ("part01", or "[file] title" in a project)."""
         k = key.strip().lower()
-        hits = [c for c in self.cat.cards if c.title.lower() == k or c.title.lower().endswith("] " + k)]
+        hits = [c for c in self.cat.cards if is_dataset_card(c)
+                and (c.title.lower() == k or c.title.lower().endswith("] " + k))]
         return hits[0] if len(hits) == 1 else None
 
     def describe_table(self, card_id: str) -> dict:
@@ -160,7 +166,9 @@ class Toolbox:
             self.sql_runs.append({"sql": sql, "ok": False, "error": str(e)})
             return {"error": str(e), "hint": "tables you can query: " + ", ".join(sorted(self.cat.sql_names)[:30])}
         try:
-            res = run_sql(self.con, sql, self.s.agent.sql_timeout_s, self.s.agent.max_rows_return)
+            on_dataset = bool(self.dataset_tables & set(used))
+            limit = max(self.s.agent.max_rows_return, DATASET_MAX_ROWS) if on_dataset else self.s.agent.max_rows_return
+            res = run_sql(self.con, sql, self.s.agent.sql_timeout_s, limit)
         except TimeoutError as e:
             self.sql_runs.append({"sql": sql, "ok": False, "error": str(e)})
             return {"error": str(e), "hint": "aggregate in SQL, filter earlier, or check the join condition"}
@@ -173,7 +181,7 @@ class Toolbox:
                 out["columns"] = self._columns_of(used)
             return out
         rid = f"r{len(self.results) + 1}"
-        res = {"result_id": rid, "sql": sql, "tables": used, **jsonable(res)}
+        res = {"result_id": rid, "sql": sql, "tables": used, "dataset": on_dataset, **jsonable(res)}
         self.results[rid] = res
         self.sql_runs.append({"sql": sql, "ok": True, "error": None})
         shown = res["rows"][: self.s.agent.max_rows_to_llm]
@@ -261,5 +269,6 @@ class Toolbox:
         data = [{x: r[idx[x]], **{c: r[idx[c]] for c in ys}} for r in res["rows"]]
         self.charts[cid] = {"chart_id": cid, "result_id": res["result_id"], "type": kind, "x": x, "y": ys,
                             "title": str(title or ""), "data": data, "truncated": res["truncated"],
-                            **({"extremes": _extremes(data, x, ys[0])} if len(ys) == 1 and kind != "pie" else {})}
+                            **({"dataset": True, "extremes": _extremes(data, x, ys[0]) if len(ys) == 1 and kind != "pie"
+                                else None} if res.get("dataset") else {})}
         return {"chart_id": cid, "points": len(data)}

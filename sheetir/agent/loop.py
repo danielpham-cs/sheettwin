@@ -62,7 +62,7 @@ class AgentResult(BaseModel):
 
 def _table_md(res: dict, limit: int = 20) -> str:
     def cell(v):
-        if isinstance(v, float):
+        if isinstance(v, float) and res.get("dataset"):  # measurements: six significant digits, not 0.2796801029512694
             return f"{v:.6g}"
         return "" if v is None else str(v).replace("|", "\\|").replace("\n", " ")
     lines = ["| " + " | ".join(res["columns"]) + " |", "|" + "---|" * len(res["columns"])]
@@ -182,10 +182,12 @@ def _ungrounded(question: str, text: str, tools: Toolbox) -> list[str]:
 
 
 def _methods(catalog, used: list[dict]) -> list[dict]:
-    """How each result was computed, once for results computed from the same columns, rows and grouping (a summary
-    over a per-layer result reads the same as the per-layer result)."""
+    """How each result over a dataset was computed, once for results computed from the same columns, rows and grouping
+    (a summary over a per-layer result reads the same as the per-layer result). A workbook's results get none."""
     out, seen = [], set()
     for r in used:
+        if not r.get("dataset"):
+            continue
         m = method(catalog, r["sql"], r.get("tables", [])) if r.get("sql") else None
         key = m and (tuple(sorted(c["name"] for c in m["columns"])), tuple(m["filters"]), tuple(m["group_by"]))
         if m and key not in seen:
@@ -213,9 +215,11 @@ def _per_group(question: str, catalog, tools: Toolbox) -> str | None:
 
 
 def _auto_chart(catalog, used: list[dict], tools: Toolbox) -> dict | None:
-    """A chart of the answer's grouped result when the model made none: x the grouping (first) column, y its numeric
-    columns; a line over numbers (layers, months), bars over names. None when no result suits a chart."""
+    """A chart of the answer's grouped result over a dataset when the model made none: x the grouping (first) column,
+    y its numeric columns; a line over numbers (layers), bars over names. None when no result suits a chart."""
     for res in used:
+        if not res.get("dataset"):  # only a dataset's answers get a chart the model did not make
+            continue
         rows, cols = res.get("rows") or [], res.get("columns") or []
         if len(rows) < AUTO_CHART_MIN_ROWS or len(cols) < 2 or not _grouped_by(catalog, res):
             continue

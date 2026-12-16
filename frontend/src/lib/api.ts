@@ -317,7 +317,9 @@ export type AgentChart = {
   title: string;
   data: Record<string, unknown>[];
   truncated?: boolean;
-  /** The lowest and highest point of a one-series chart, read by SheetIR (not the model). */
+  /** A chart of a dataset's result: drawn for measurements (axis fitted to the values, no dots on long lines). */
+  dataset?: boolean;
+  /** The lowest and highest point of a one-series chart over a dataset, read by SheetIR (not the model). */
   extremes?: { low: { x: unknown; y: number }; high: { x: unknown; y: number } } | null;
 };
 

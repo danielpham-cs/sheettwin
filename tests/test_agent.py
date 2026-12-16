@@ -290,8 +290,8 @@ def test_a_summary_over_a_per_layer_result_reads_as_it_and_is_said_once(tmp_path
     h = _measurements(tmp_path)
     inner = ("SELECT layer, AVG(c02_melt_pool_length_t80) AS a FROM measurements WHERE c02_melt_pool_length_t80 > 0 "
              "GROUP BY layer")
-    used = [{"sql": f"SELECT AVG(a) FROM ({inner}) t", "tables": ["measurements"]},
-            {"sql": inner + " ORDER BY layer", "tables": ["measurements"]}]
+    used = [{"sql": f"SELECT AVG(a) FROM ({inner}) t", "tables": ["measurements"], "dataset": True},
+            {"sql": inner + " ORDER BY layer", "tables": ["measurements"], "dataset": True}]
     assert len(_methods(h, used)) == 1
 
 
@@ -306,16 +306,36 @@ def test_when_the_model_stops_a_grouped_result_is_still_charted(tmp_path):
     assert first.startswith("0.2") and len(first) <= 8  # six significant digits, not 0.27968010295126940
 
 
-def test_a_chart_of_one_series_names_its_lowest_and_highest_point(cat):
-    tb = Toolbox(cat)
+def test_a_chart_of_a_dataset_names_its_lowest_and_highest_point(tmp_path):
+    h = _measurements(tmp_path)
+    tb = Toolbox(h)
     try:
-        tb.run_sql("SELECT period, SUM(doanh_thu) AS dt FROM v_fam_dt GROUP BY period ORDER BY period")
-        c = tb.charts[tb.make_chart("r1", "line", "period", "dt", "")["chart_id"]]
-        ys = [d["dt"] for d in c["data"]]
-        assert c["extremes"]["low"]["y"] == min(ys) and c["extremes"]["high"]["y"] == max(ys)
-        assert c["extremes"]["high"]["x"] == c["data"][ys.index(max(ys))]["period"]
+        tb.run_sql("SELECT layer, AVG(c02_melt_pool_length_t80) AS a FROM measurements GROUP BY layer ORDER BY layer")
+        c = tb.charts[tb.make_chart("r1", "line", "layer", "a", "")["chart_id"]]
+        ys = [d["a"] for d in c["data"]]
+        assert c["dataset"] and c["extremes"]["low"]["y"] == min(ys) and c["extremes"]["high"]["y"] == max(ys)
+        assert c["extremes"]["high"]["x"] == c["data"][ys.index(max(ys))]["layer"]
     finally:
         tb.close()
+
+
+def test_a_workbook_answer_is_as_it_was_before_datasets(cat):
+    """What datasets get (a chart the model did not make, how it was computed, extremes, more rows, a table found by
+    its title) must not change the answers about workbooks."""
+    tb = Toolbox(cat, Settings(agent={"max_rows_return": 5}))
+    try:
+        tb.run_sql("SELECT period, SUM(doanh_thu) AS dt FROM v_fam_dt GROUP BY period ORDER BY period")
+        assert len(tb.results["r1"]["rows"]) == 5 and tb.results["r1"]["dataset"] is False  # the setting, not 1000
+        c = tb.charts[tb.make_chart("r1", "line", "period", "dt", "")["chart_id"]]
+        assert "extremes" not in c and "dataset" not in c
+        assert "error" in tb.describe_table(cat.cards[0].title)  # a title finds only a dataset's card
+    finally:
+        tb.close()
+    sql = "SELECT period, SUM(doanh_thu) AS dt FROM v_fam_dt GROUP BY period ORDER BY period"
+    r = answer("Doanh thu theo tháng?", cat, ScriptedAgent(
+        {"thought": "", "tool": "run_sql", "args": {"sql": sql}},
+        {"thought": "", "tool": "final_answer", "args": {"answer": "Xem bảng.", "result_ids": ["r1"]}}))
+    assert r.chart is None and r.method == []
 
 
 # ---- sources of an answer about a dataset: the rows the query read ---------------------------------------------------
