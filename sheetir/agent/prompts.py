@@ -52,8 +52,9 @@ Rules:
 RESULT_PREFIX = "Result of {tool}:\n"
 NUMBERS_NOT_FOUND = ("These numbers in your answer do not appear in any query result: {numbers}. Run a query that "
                      "returns them (compute in SQL), or answer without them. Then call final_answer again.")
-PER_GROUP_MISSING = ("The question asks for one value per {col} (it says \"{said}\"), but no query you ran groups by "
-                     "{col}. Run one with GROUP BY {col} ORDER BY {col}, and one that sums the groups up (the figure "
+PER_GROUP_MISSING = ("The question asks for one value per {col} (it says \"{said}\"), but no query you ran returns "
+                     "one row per {col}. Run one with GROUP BY {col} ORDER BY {col} that returns every {col} (not a "
+                     "summary of them in a subquery), and one that sums the groups up (the figure "
                      "over all of them, the lowest and the highest with their {col}). Lead the answer with that "
                      "summary, then call final_answer with both result_ids; the per-{col} result is charted for you.")
 NEEDS_RESULT = ("Your answer states figures but cites no query result. Run the query that gives them, then call "
@@ -79,8 +80,10 @@ Rules for measurement datasets (where they differ from the rules above, these ap
   it. Lead the answer with what sums the groups up, computed in SQL (the figure over all of them, and the lowest and
   highest with their layer), chart the per-group result with make_chart (a line over layers) and pass its chart_id
   to final_answer. Do not list every group.
+- Query a dataset by its table name ({tables}), never by its title (the name of the uploaded folder).
 - The data come from files and layers, not sheets: say which dataset and which layers the figures cover. Give the
-  unit of every figure (mm, mm2, W, …) from the column descriptions."""
+  unit of every figure (mm, mm2, W, …) from the column descriptions.
+- Never write the ids of results or charts (r1, c2) in the answer: the reader does not see them."""
 
 
 def _dataset_card(c) -> str:

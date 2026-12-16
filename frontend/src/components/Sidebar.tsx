@@ -164,8 +164,8 @@ export function Sidebar({ knowledge, workbooks, activeId, panel, view, onView, o
         <RailButton label={na(t.nav.analysis)} short={t.navShort.analysis} onClick={() => onView(analysisActive ? view : "issues")} active={analysisActive && !panel} muted={datasetActive}>
           <ChartNoAxesCombined className="size-5" />
         </RailButton>
-        <RailButton label={na(pending ? `${t.nav.twin} · ${t.twin.history.pending(pending)}` : t.nav.twin)} short={t.navShort.twin}
-          onClick={() => onView("twin")} active={view === "twin" && !panel} badge={pending} muted={datasetActive}>
+        <RailButton label={pending ? `${t.nav.twin} · ${t.twin.history.pending(pending)}` : t.nav.twin} short={t.navShort.twin}
+          onClick={() => onView("twin")} active={view === "twin" && !panel} badge={pending}>
           <GitBranch className="size-5" />
         </RailButton>
         <div className="mt-auto flex flex-col gap-2">

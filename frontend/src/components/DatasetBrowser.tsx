@@ -1,15 +1,27 @@
 "use client";
 
-import { ArrowUpRight, ChevronLeft, ChevronRight, Download, Info, Loader2, Search, X } from "lucide-react";
+import { ArrowUpRight, Check, ChevronLeft, ChevronRight, Download, History, Info, Loader2, Pencil, Search, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import { api, type DatasetFiles, type DatasetRows, type DatasetScope, type DatasetSummary } from "@/lib/api";
-import { columnSuffix, filterText, scopeText } from "@/lib/datasetScope";
+import { ACTOR_KEY, api, type DatasetFiles, type DatasetRows, type DatasetScope, type DatasetSummary } from "@/lib/api";
+import { columnSuffix, datasetAddress, filterText, scopeText } from "@/lib/datasetScope";
 import { useI18n } from "@/lib/i18n";
 
 /** Rows asked for from outside the browser: an answer's source (the rows its query read). */
 export type BrowseRequest = { scope: DatasetScope; complete: boolean; n: number };
 
-type Props = { workbookId: string; info: DatasetSummary; request: BrowseRequest | null };
+type Props = {
+  workbookId: string; info: DatasetSummary; request: BrowseRequest | null;
+  /** The project, where a correction of a value is recorded; null: no corrections. */
+  projectId?: string | null;
+  /** The newest version: a value can be corrected (approved, the correction makes the next version). */
+  editable?: boolean;
+  onOpenRecord?: (ref: string) => void;
+};
+
+/** A value picked to correct: where it is and what it holds now. */
+type Editing = { file: string; line: number; column: string; index: number; current: number | null };
+
+const by = () => { try { return localStorage.getItem(ACTOR_KEY)?.trim() || undefined; } catch { return undefined; } };
 
 const PAGE = 100;
 
@@ -20,7 +32,7 @@ const fmt = (v: number | null, locale: string) =>
 /** A dataset's rows as its files hold them: pick a file (or open the rows an answer read), show groups of columns, and
  * see every row with its line in its file. A row that does not meet the filters stays, struck through, so the reader
  * sees what an answer left out (sheetir/dataset_rows.py). Mount it with key={request?.n} to start from a request. */
-export function DatasetBrowser({ workbookId, info, request }: Props) {
+export function DatasetBrowser({ workbookId, info, request, projectId = null, editable = false, onOpenRecord }: Props) {
   const { t } = useI18n();
   const b = t.dataset.browse;
   const col = useMemo(() => new Map(info.columns.map((c) => [c.name, c])), [info.columns]);
@@ -40,6 +52,14 @@ export function DatasetBrowser({ workbookId, info, request }: Props) {
   const [offset, setOffset] = useState(0);
   const [search, setSearch] = useState("");
   const [page, setPage] = useState<{ key: string; data?: DatasetRows; error?: string } | null>(null);
+  const [editing, setEditing] = useState<Editing | null>(null);
+  const [value, setValue] = useState("");
+  const [reason, setReason] = useState("");
+  const [editError, setEditError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [proposed, setProposed] = useState<string | null>(null);
+  const e = t.dataset.edit;
+  const canEdit = editable && !!projectId;
 
   useEffect(() => {
     let alive = true;
@@ -73,6 +93,29 @@ export function DatasetBrowser({ workbookId, info, request }: Props) {
 
   const loading = !page || page.key !== key;
   const data = page?.data;
+  const pickValue = (r: DatasetRows["rows"][number], i: number) => {
+    const name = (data?.columns ?? columns)[i];
+    const c = col.get(name);
+    if (!canEdit || !c) return;
+    setEditing({ file: r.file, line: r.line, column: name, index: c.index, current: r.values[i] });
+    setValue(r.values[i] === null ? "" : String(r.values[i])); setReason(""); setEditError(null); setProposed(null);
+  };
+  async function propose() {
+    if (!editing || !projectId) return;
+    const v = value.trim();
+    if (v !== "" && !Number.isFinite(Number(v))) { setEditError(e.notNumber); return; }
+    if (!reason.trim()) { setEditError(e.needReason); return; }
+    setBusy(true); setEditError(null);
+    try {
+      const rec = await api.propose(projectId, { workbook: workbookId, reason: reason.trim(), by: by(),
+        edits: { [datasetAddress(editing.file, editing.index, editing.line)]: v } });
+      setProposed(rec.ref); setEditing(null);
+    } catch (err) {
+      setEditError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
   const manyFiles = !!scope && !scope.file && !(scope.layers?.length === 1);
   // another file than the answer read: the filters stay, the banner no longer says the rows are the answer's
   const pick = (s: DatasetScope) => { setPicked(s); setOffset(0); setFromAnswer(false); };
@@ -184,10 +227,15 @@ export function DatasetBrowser({ workbookId, info, request }: Props) {
                     {manyFiles && <td className="px-2 py-1 text-left">{r.file.split("/").pop()}</td>}
                     <td className="px-2 py-1 text-right text-zinc-500">{r.line.toLocaleString(t.locale)}</td>
                     <td className="px-2 py-1 text-right text-zinc-500">{r.layer}</td>
-                    {r.values.map((v, i) => (
-                      <td key={i} title={v === null ? b.empty : undefined}
-                        className={`px-2 py-1 text-right ${v === null || v === 0 ? "text-zinc-500" : ""}`}>{v === null ? "—" : fmt(v, t.locale)}</td>
-                    ))}
+                    {r.values.map((v, i) => {
+                      const picked = editing?.file === r.file && editing.line === r.line && editing.column === (data?.columns ?? columns)[i];
+                      return (
+                        <td key={i} title={canEdit ? e.hint : v === null ? b.empty : undefined} onClick={() => pickValue(r, i)}
+                          className={`px-2 py-1 text-right ${v === null || v === 0 ? "text-zinc-500" : ""} ${canEdit ? "cursor-pointer hover:bg-blue-500/10" : ""} ${picked ? "bg-blue-500/20 ring-1 ring-inset ring-blue-400/60" : ""}`}>
+                          {v === null ? "—" : fmt(v, t.locale)}
+                        </td>
+                      );
+                    })}
                   </tr>
                 ))}
               </tbody>
@@ -195,6 +243,48 @@ export function DatasetBrowser({ workbookId, info, request }: Props) {
             {data && !data.rows.length && <p className="p-4 text-center text-sm text-zinc-500">{b.noRows}</p>}
             {page?.error && page.key === key && <p role="alert" className="p-3 text-sm text-rose-300">{page.error}</p>}
           </div>
+
+          {editing && (
+            <div className="mt-2 rounded-lg border border-blue-400/25 bg-blue-500/[0.06] p-3 text-sm">
+              <p className="flex flex-wrap items-center gap-2 font-medium text-zinc-100">
+                <Pencil className="size-4 text-blue-300" />{e.title}：
+                <span>{t.dataset.cell(editing.file.split("/").pop() ?? editing.file, editing.line,
+                  col.get(editing.column)?.label ?? editing.column)}</span>
+                <span className="font-mono text-xs text-zinc-500">{datasetAddress(editing.file, editing.index, editing.line)}</span>
+              </p>
+              <div className="mt-2 grid gap-2 md:grid-cols-[auto_9rem_minmax(0,1fr)_auto] md:items-end">
+                <span className="text-xs text-zinc-400">{e.current}<b className="ml-2 font-mono text-sm text-zinc-100">{editing.current === null ? "—" : fmt(editing.current, t.locale)}</b></span>
+                <label className="text-xs text-zinc-400">{e.value}
+                  <input autoFocus value={value} onChange={(ev) => setValue(ev.target.value)} inputMode="decimal"
+                    className="mt-1 w-full rounded-md bg-white/[0.06] px-2 py-1.5 font-mono text-sm text-zinc-100 outline-none focus:ring-1 focus:ring-blue-400/60" />
+                </label>
+                <label className="text-xs text-zinc-400">{e.reason}
+                  <input value={reason} onChange={(ev) => setReason(ev.target.value)} placeholder={e.reasonPlaceholder}
+                    className="mt-1 w-full rounded-md bg-white/[0.06] px-2 py-1.5 text-sm text-zinc-100 outline-none placeholder:text-zinc-600 focus:ring-1 focus:ring-blue-400/60" />
+                </label>
+                <span className="flex gap-2">
+                  <button onClick={propose} disabled={busy}
+                    className="flex items-center gap-1.5 rounded-md bg-blue-600 px-3 py-1.5 text-sm font-medium text-snow hover:bg-blue-500 disabled:opacity-60">
+                    {busy ? <Loader2 className="size-4 animate-spin" /> : <Check className="size-4" />}{e.propose}
+                  </button>
+                  <button onClick={() => setEditing(null)} className="rounded-md px-3 py-1.5 text-sm text-zinc-300 hover:bg-white/[0.06]">{e.cancel}</button>
+                </span>
+              </div>
+              {editError && <p role="alert" className="mt-2 text-xs text-rose-300">{editError}</p>}
+              <p className="mt-2 text-xs text-zinc-500">{e.how}</p>
+            </div>
+          )}
+          {proposed && (
+            <p className="mt-2 flex flex-wrap items-center gap-2 rounded-lg border border-emerald-400/20 bg-emerald-500/[0.07] px-3 py-2 text-sm text-emerald-100">
+              <Check className="size-4" />{e.proposed(proposed)}
+              {onOpenRecord && (
+                <button onClick={() => onOpenRecord(proposed)} className="ml-auto flex items-center gap-1 rounded-md border border-emerald-300/30 px-2 py-0.5 text-xs hover:bg-emerald-400/10">
+                  <History className="size-3.5" />{e.review}
+                </button>
+              )}
+            </p>
+          )}
+          {!canEdit && projectId && <p className="mt-2 text-xs text-zinc-500">{e.notLatest}</p>}
 
           {data && data.total > 0 && (
             <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-zinc-400">

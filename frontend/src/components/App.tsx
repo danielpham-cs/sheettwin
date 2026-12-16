@@ -18,6 +18,7 @@ import { KnowledgePanel } from "@/components/KnowledgePanel";
 import { ProjectSwitcher, type ProjectControls } from "@/components/ProjectMenu";
 import { UploadDialog } from "@/components/UploadDialog";
 import type { BrowseRequest } from "@/components/DatasetBrowser";
+import { datasetCell } from "@/lib/datasetScope";
 import { DatasetView, NotApplicable } from "@/components/DatasetView";
 import { api, DEFAULT_PROJECT, type AgentStep, type ChatThread, type DatasetSource, type DatasetSummary, type IngestResult, type LlmStatus, type Project, type ProjectKnowledge, type Summary, type Workbook } from "@/lib/api";
 import { I18nProvider, useI18n } from "@/lib/i18n";
@@ -457,11 +458,13 @@ function Shell() {
             projectControls={projectControls}
           />
         )}
-        {isDataset && view !== "chat" ? (
+        {isDataset && view !== "chat" && view !== "twin" ? (
           view === "sheets" ? (
             <DatasetView
               key={`${activeId ?? "none"}|${browse?.n ?? 0}`}
               request={browse}
+              editable={!!activeId && latestFiles.some((w) => w.id === activeId)}
+              onOpenRecord={(ref) => { setTwinRef(ref); setView("twin"); }}
               workbookId={activeId}
               info={dataset}
               projectId={project?.id ?? null}
@@ -529,7 +532,12 @@ function Shell() {
             versions={inProject.filter((w) => w.name.toLowerCase() === activeWorkbook?.name.toLowerCase())}
             openRef={twinRef}
             onOpened={() => setTwinRef(null)}
-            onOpenCell={(cell) => { setSheetFocus(cell); setView("sheets"); }}
+            datasetOnly={isDataset}
+            onOpenCell={(cell) => {
+              const d = isDataset ? datasetCell(cell) : null;
+              if (d && activeId) openRows(activeId, { file: d.file, complete: true });  // a dataset value: its file's rows
+              else { setSheetFocus(cell); setView("sheets"); }
+            }}
             onNewVersion={async (id) => { await refresh(id); setNotice(null); }}
             onHistoryChanged={() => setHistoryTick((n) => n + 1)}
           />

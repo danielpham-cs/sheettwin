@@ -15,6 +15,10 @@ type Props = {
   onOpenKnowledge: () => void;
   /** Rows to open in the data browser (an answer's source); the view opens on that tab. */
   request?: BrowseRequest | null;
+  /** This is the newest version: its values can be corrected (a correction makes the next version). */
+  editable?: boolean;
+  /** Open a history record (a correction just proposed) in the Twin view's history. */
+  onOpenRecord?: (ref: string) => void;
 };
 
 type Tab = "overview" | "browse" | "columns";
@@ -37,7 +41,7 @@ const ranges = (ns: number[]) => {
 
 /** A dataset in place of a workbook's structure: its size, parts and columns, and the column dictionary read from the
  * project's documents (sheetir/dictionary.py), which the user checks before it names the columns. */
-export function DatasetView({ workbookId, info, projectId, docs, onChanged, onOpenKnowledge, request = null }: Props) {
+export function DatasetView({ workbookId, info, projectId, docs, onChanged, onOpenKnowledge, request = null, editable = false, onOpenRecord }: Props) {
   const { t } = useI18n();
   const s = t.dataset;
   const [tab, setTab] = useState<Tab>(request ? "browse" : "overview");
@@ -129,7 +133,10 @@ export function DatasetView({ workbookId, info, projectId, docs, onChanged, onOp
           ))}
         </nav>
 
-        {tab === "browse" && <DatasetBrowser key={request?.n ?? 0} workbookId={workbookId} info={info} request={request} />}
+        {tab === "browse" && (
+          <DatasetBrowser key={request?.n ?? 0} workbookId={workbookId} info={info} request={request}
+            projectId={projectId} editable={editable} onOpenRecord={onOpenRecord} />
+        )}
 
         {tab === "overview" && named < total && (
           <p className="mt-5 flex flex-wrap items-center gap-3 rounded-lg border border-white/10 bg-white/[0.02] p-3 text-sm text-amber-100">

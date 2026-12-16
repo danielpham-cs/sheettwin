@@ -601,6 +601,14 @@ query agent use it unchanged; its card warns the agent about columns empty for w
   (`sheetir/agent/provenance.py`: the layers, part or file it kept and its comparisons of a column with a number),
   for example *part01 · layer 7 · c11_melt_pool_length_t80 > 0*. Clicking it opens those rows in the browser. A
   condition it cannot show (an OR, two columns compared) is left out, and the browser says so.
+- **Corrections and versions**: a value is corrected as a workbook's cells are (see
+  [What-if, history and corrections](#what-if-history-and-corrections)): click it in *Browse rows*, give the new number
+  and a reason, and a pending correction is recorded (`C14`), addressed like a cell: `part01/L0005.csv!B12` is file
+  `part01/L0005.csv`, column 2, data row 12 (`sheetir/dataset_edits.py`). Approving it in the Twin view's *History &
+  corrections* (the only tab a dataset has there) copies the files with the value changed into a new dataset under
+  the same name: the next version (`v2`), with the column names applied again. The files are never changed in place
+  and older versions are kept; the project's chat answers from the newest version. Comparing versions lists the values
+  that differ. Bringing back an older version of a dataset (revert) is not supported yet.
 - **How it was computed**: every agent answer about a dataset shows, read from its SQL by SheetIR rather than written by the model
   (`sheetir/agent/method.py`), the columns used (in words, with unit and definition), the rows kept and the grouping.
   The number check only proves that the answer's figures came from a query; this shows whether it was the right one.

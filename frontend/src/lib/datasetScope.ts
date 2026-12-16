@@ -18,6 +18,22 @@ export function columnTitle(name: string, label?: string | null): string {
   return suffix ? `${label} · ${suffix}` : label;
 }
 
+/** "part01/L0005.csv!B12" -> { file, column: 2, row: 12 }; null for a workbook cell ("Sheet1!B12"). */
+export function datasetCell(cell: string): { file: string; column: number; row: number } | null {
+  const m = /^(.+\.(?:csv|tsv|txt))!([A-Z]{1,3})(\d+)$/i.exec(cell);
+  if (!m) return null;
+  let column = 0;
+  for (const ch of m[2].toUpperCase()) column = column * 26 + ch.charCodeAt(0) - 64;
+  return { file: m[1], column, row: Number(m[3]) };
+}
+
+/** The address of a dataset value, as a correction carries it (sheetir/dataset_edits.py). */
+export function datasetAddress(file: string, column: number, row: number): string {
+  let letters = "";
+  for (let n = column; n > 0; n = Math.floor((n - 1) / 26)) letters = String.fromCharCode(65 + ((n - 1) % 26)) + letters;
+  return `${file}!${letters}${row}`;
+}
+
 const OPS: Record<string, string> = { eq: "=", ne: "≠", gt: ">", ge: "≥", lt: "<", le: "≤" };
 
 /** "c11_melt_pool_length_t80:gt:0" -> "Melt pool length · t80 > 0" */

@@ -208,8 +208,9 @@ def _per_group(question: str, catalog, tools: Toolbox) -> str | None:
         return None
     for col, rx in PER_GROUP.items():
         said = rx.search(question)
-        if said and not any(re.search(rf"\b{col}\b", g) for r in tools.results.values()
-                             for g in _grouped_by(catalog, r)):
+        # the groups themselves (two rows or more), not only a figure computed from them in a subquery
+        if said and not any(r.get("row_count", 0) > 1 and re.search(rf"\b{col}\b", g)
+                             for r in tools.results.values() for g in _grouped_by(catalog, r)):
             return PER_GROUP_MISSING.format(col=col, said=said[0])
     return None
 

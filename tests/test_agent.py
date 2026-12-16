@@ -375,3 +375,46 @@ def test_an_answer_about_a_dataset_cites_the_rows_it_read(tmp_path):
     (src,) = r.provenance
     assert src["dataset"]["layers"] == [2] and src["dataset"]["filters"] == ["c02_melt_pool_length_t80:gt:0"]
     assert src["range"] == "layer 2 · c02_melt_pool_length_t80 > 0" and src["card_id"] == "dataset"
+
+
+def test_a_summary_of_the_layers_is_not_the_per_layer_answer(tmp_path):
+    """qwen3 once answered "per layer" with AVG over a grouped subquery: one row, no layer to chart. It goes back."""
+    h = _measurements(tmp_path)
+    summary = ("WITH l AS (SELECT layer, AVG(c02_melt_pool_length_t80) AS a FROM measurements "
+               "WHERE c02_melt_pool_length_t80 > 0 GROUP BY layer) SELECT ROUND(AVG(a), 4) AS v FROM l")
+    per_layer = ("SELECT layer, AVG(c02_melt_pool_length_t80) AS a FROM measurements WHERE c02_melt_pool_length_t80 > 0 "
+                 "GROUP BY layer ORDER BY layer")
+    con = h.connect()
+    v = con.execute(summary).fetchone()[0]
+    con.close()
+    r = answer("每層平均熔池長度是多少？", h, ScriptedAgent(
+        {"thought": "", "tool": "run_sql", "args": {"sql": summary}},
+        {"thought": "", "tool": "final_answer", "args": {"answer": f"平均 {v} mm", "result_ids": ["r1"]}},
+        {"thought": "", "tool": "run_sql", "args": {"sql": per_layer}},
+        {"thought": "", "tool": "final_answer", "args": {"answer": f"平均 {v} mm", "result_ids": ["r1", "r2"]}}),
+        lang="zh")
+    assert "returns every layer" in r.steps[1].result["error"] and r.chart and r.chart["x"] == "layer"
+
+
+def test_the_prompt_names_the_table_to_query_and_hides_ids(tmp_path):
+    from sheetir.agent.prompts import datasets_prompt
+    text = datasets_prompt(_measurements(tmp_path).cards)
+    assert "Query a dataset by its table name (measurements), never by its title" in text
+    assert "Never write the ids of results or charts" in text
+
+
+def test_a_dataset_whose_folder_has_no_number_answers_with_its_source(tmp_path):
+    from sheetir import dataset
+    src = tmp_path / "src" / "sensors"
+    src.mkdir(parents=True)
+    for name in ("sensor_A", "sensor_B", "sensor_C"):
+        (src / f"{name}.csv").write_text("time,flow\n" + "".join(f"{i},{i % 3}\n" for i in range(20)))
+    from sheetir.catalog.store import CatalogHandle
+    h = CatalogHandle.open(tmp_path / "data" / dataset.import_folder(tmp_path / "data", src)["id"])
+    flow = [c.name for c in h.cards[0].columns if "flow" in c.name][0]
+    sql = f"SELECT source_file, SUM({flow}) AS s FROM measurements GROUP BY source_file ORDER BY source_file"
+    r = answer("每個檔案的流量總和？", h, ScriptedAgent(
+        {"thought": "", "tool": "run_sql", "args": {"sql": sql}},
+        {"thought": "", "tool": "final_answer", "args": {"answer": "三個檔案都是 19。", "result_ids": ["r1"]}}), lang="zh")
+    assert r.stopped is None and r.provenance and r.provenance[0]["dataset"]["part"] is None
+    assert r.chart and r.chart["type"] == "bar"

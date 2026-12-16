@@ -160,6 +160,14 @@ def _read(c, scope: dict, columns: set[str]) -> bool:
     return False
 
 
+def _part(value) -> int | None:
+    """A source's part number; None for a folder with no number in its name (a dataset of sensors/*.csv)."""
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def _dataset_sources(card, sql: str) -> list[dict]:
     """One source per part folder the query read (only the parts its WHERE keeps), each with the rows it read."""
     scope = dataset_scope(sql, {c.name for c in card.columns} - {"layer", "part", "source_file"})
@@ -171,7 +179,7 @@ def _dataset_sources(card, sql: str) -> list[dict]:
         src = {"sheet": s["sheet"], "range": s["range"], "table_title": card.title, "card_id": card.card_id,
                **{k: s[k] for k in ("workbook", "workbook_id") if k in s}}
         if scope is not None:
-            part = scope["part"] if scope["part"] is not None else (int(s["value"]) if s.get("value") else None)
+            part = scope["part"] if scope["part"] is not None else _part(s.get("value"))
             src["dataset"] = {**scope, "part": part}
             src["range"] = _scope_text(scope)
         out.append(src)
