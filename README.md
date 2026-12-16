@@ -423,9 +423,8 @@ a read-only DuckDB connection without external access, with a timeout. Tool resu
 column when a filter finds nothing, the right column names after an unknown one, units that differ, a join that
 multiplies rows, OR mixed with AND without parentheses. Before an answer is returned, every number in it must appear in
 a query result; otherwise it goes back to the model once, and then carries a note. The answer lists its
-**sources** (sheets and ranges, only the months a query selected for a family) and a **chart**: the one the model
-made, or else one of a grouped result of three rows or more (a line over numbers such as layers or months, bars over
-names). In the
+**sources** (sheets and ranges, only the months a query selected for a family) and, when asked, a **chart** (for a
+dataset, also one of a grouped result the model did not chart; see [Datasets](#datasets-folders-of-measurement-files)). In the
 chat UI the steps appear as they happen (`POST /api/workbooks/{id}/chat/stream`, server-sent events).
 
 `GET /api/workbooks/{id}/catalog` returns the catalog; `POST …/catalog/rebuild` builds it again.
@@ -602,7 +601,7 @@ query agent use it unchanged; its card warns the agent about columns empty for w
   (`sheetir/agent/provenance.py`: the layers, part or file it kept and its comparisons of a column with a number),
   for example *part01 · layer 7 · c11_melt_pool_length_t80 > 0*. Clicking it opens those rows in the browser. A
   condition it cannot show (an OR, two columns compared) is left out, and the browser says so.
-- **How it was computed**: every agent answer shows, read from its SQL by SheetIR rather than written by the model
+- **How it was computed**: every agent answer about a dataset shows, read from its SQL by SheetIR rather than written by the model
   (`sheetir/agent/method.py`), the columns used (in words, with unit and definition), the rows kept and the grouping.
   The number check only proves that the answer's figures came from a query; this shows whether it was the right one.
 
