@@ -12,6 +12,7 @@ run out, the answer says so honestly and shows the last query's result instead o
 from __future__ import annotations
 
 import json
+import re
 import time
 from typing import Callable
 
@@ -21,15 +22,25 @@ from ..config import Settings, get_settings
 from ..llm import LLMError
 from ..understand import LANGUAGE_NAME, question_language, text_language, ungrounded_numbers
 from .prompts import (
-    LAST_RESULT, MODEL_FAILED, NEEDS_RESULT, NUMBERS_NOT_FOUND, RESULT_PREFIX, STOPPED, UNVERIFIED_NOTE, datasets_prompt,
-    system_prompt,
+    LAST_RESULT, MODEL_FAILED, NEEDS_RESULT, NUMBERS_NOT_FOUND, PER_GROUP_MISSING, RESULT_PREFIX, STOPPED,
+    UNVERIFIED_NOTE, datasets_prompt, system_prompt,
 )
+from ..dataset import is_dataset_card
 from .protocol import AgentAction, Step
 from .method import method
 from .provenance import provenance
 from .tools import Toolbox, jsonable
 
 MAX_RESULT_CHARS = 7000
+
+# "per layer" in a question about a dataset: one value per layer is asked for, not one figure over all of them
+PER_GROUP = {
+    "layer": re.compile(r"每一?[個个]?層|各層|逐層|分層|per[- ]layer|each layer|every layer|by layer|layer[- ]by[- ]layer",
+                        re.IGNORECASE),
+    "part": re.compile(r"每一?[個个]?零件|各零件|per[- ]part|each part|every part|by part", re.IGNORECASE),
+}
+AUTO_CHART_MIN_ROWS = 3
+AUTO_CHART_MAX_Y = 4
 
 
 class AgentResult(BaseModel):
@@ -96,7 +107,7 @@ def answer(question: str, catalog, llm, settings: Settings | None = None, lang: 
             if action.tool == "final_answer":
                 text = str(action.args.get("answer") or "").strip()
                 rids = [r for r in (action.args.get("result_ids") or []) if r in tools.results]
-                problem = _check(asked, text, rids, tools)
+                problem = _check(asked, text, rids, tools) or _per_group(question, catalog, tools)
                 if problem and not corrected:
                     corrected = True
                     result = {"error": problem}
@@ -147,6 +158,8 @@ def answer(question: str, catalog, llm, settings: Settings | None = None, lang: 
     if missing:
         text += "\n\n> " + UNVERIFIED_NOTE.get(lang, UNVERIFIED_NOTE["en"]) + ", ".join(missing)
     chart = tools.charts.get(str(chart_id)) if chart_id else None
+    if chart is None:
+        chart = _auto_chart(catalog, used + [r for r in tools.results.values() if r not in used], tools)
     return _result(text, lang, used, chart, catalog, steps, missing, None, llm, tools, t_start)
 
 
@@ -154,6 +167,43 @@ def _ungrounded(question: str, text: str, tools: Toolbox) -> list[str]:
     sources = [question] + [json.dumps(r["rows"], default=str) for r in tools.results.values()]
     extra = tuple(float(r["row_count"]) for r in tools.results.values())
     return ungrounded_numbers(text, sources, extra)
+
+
+def _grouped_by(catalog, res: dict) -> list[str]:
+    m = method(catalog, res["sql"], res.get("tables", [])) if res.get("sql") else None
+    return m["group_by"] if m else []
+
+
+def _per_group(question: str, catalog, tools: Toolbox) -> str | None:
+    """A question about a dataset that asks for a value per layer (or part), answered without any query grouped that
+    way: what to do instead. Read from the question alone, not the documents given with it."""
+    if not any(is_dataset_card(c) for c in catalog.cards):
+        return None
+    for col, rx in PER_GROUP.items():
+        said = rx.search(question)
+        if said and not any(re.search(rf"\b{col}\b", g) for r in tools.results.values()
+                             for g in _grouped_by(catalog, r)):
+            return PER_GROUP_MISSING.format(col=col, said=said[0])
+    return None
+
+
+def _auto_chart(catalog, used: list[dict], tools: Toolbox) -> dict | None:
+    """A chart of the answer's grouped result when the model made none: x the grouping (first) column, y its numeric
+    columns; a line over numbers (layers, months), bars over names. None when no result suits a chart."""
+    for res in used:
+        rows, cols = res.get("rows") or [], res.get("columns") or []
+        if len(rows) < AUTO_CHART_MIN_ROWS or len(cols) < 2 or not _grouped_by(catalog, res):
+            continue
+        ys = [c for i, c in enumerate(cols[1:], start=1)
+              if all(isinstance(r[i], (int, float)) and not isinstance(r[i], bool) for r in rows if r[i] is not None)
+              and any(r[i] is not None for r in rows)][:AUTO_CHART_MAX_Y]
+        if not ys:
+            continue
+        numeric_x = all(isinstance(r[0], (int, float)) for r in rows if r[0] is not None)
+        made = tools.make_chart(res["result_id"], "line" if numeric_x else "bar", cols[0], ys, "")
+        if "chart_id" in made:
+            return tools.charts[made["chart_id"]]
+    return None
 
 
 def _check(question: str, text: str, rids: list[str], tools: Toolbox) -> str | None:

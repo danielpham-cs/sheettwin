@@ -226,3 +226,36 @@ def test_method_reads_where_filter_and_grouping(cat):
     assert m["filters"] == ["period IN ('T1', 'T2')", "doanh_thu > 0", "SUM(doanh_thu) > 10"]
     assert m["group_by"] == ["period"] and m["measures"] == ["SUM(doanh_thu) AS s"]
     assert method(cat, "not sql at all ((", []) is None
+
+
+def test_a_per_layer_question_answered_with_one_figure_goes_back_once_and_the_layers_are_charted(tmp_path):
+    h = _measurements(tmp_path)
+    overall = "SELECT ROUND(AVG(c02_melt_pool_length_t80), 4) AS v FROM measurements WHERE c02_melt_pool_length_t80 > 0"
+    per_layer = ("SELECT layer, ROUND(AVG(c02_melt_pool_length_t80), 4) AS avg_len FROM measurements "
+                 "WHERE c02_melt_pool_length_t80 > 0 GROUP BY layer ORDER BY layer")
+    con = h.connect()
+    v = con.execute(overall).fetchone()[0]
+    con.close()
+    llm = ScriptedAgent(
+        {"thought": "", "tool": "run_sql", "args": {"sql": overall}},
+        {"thought": "", "tool": "final_answer", "args": {"answer": f"平均 {v} mm。", "result_ids": ["r1"]}},
+        {"thought": "", "tool": "run_sql", "args": {"sql": per_layer}},
+        {"thought": "", "tool": "final_answer", "args": {"answer": f"整體平均 {v} mm。", "result_ids": ["r1", "r2"]}})
+    r = answer("每層平均熔池長度是多少？", h, llm, lang="zh")
+    sent_back = r.steps[1].result["error"]
+    assert "GROUP BY layer" in sent_back and "每層" in sent_back
+    assert r.stopped is None and r.grounded
+    assert r.chart and r.chart["type"] == "line" and r.chart["x"] == "layer" and r.chart["y"] == ["avg_len"]
+    assert [d["layer"] for d in r.chart["data"]] == [1, 2, 3]
+
+
+def test_a_question_over_all_layers_is_not_sent_back(tmp_path):
+    h = _measurements(tmp_path)
+    sql = "SELECT ROUND(AVG(c02_melt_pool_length_t80), 4) AS v FROM measurements WHERE c02_melt_pool_length_t80 > 0"
+    con = h.connect()
+    v = con.execute(sql).fetchone()[0]
+    con.close()
+    llm = ScriptedAgent({"thought": "", "tool": "run_sql", "args": {"sql": sql}},
+                        {"thought": "", "tool": "final_answer", "args": {"answer": f"平均 {v} mm。", "result_ids": ["r1"]}})
+    r = answer("平均熔池長度是多少？", h, llm, lang="zh")
+    assert [s.tool for s in r.steps] == ["run_sql", "final_answer"] and r.chart is None

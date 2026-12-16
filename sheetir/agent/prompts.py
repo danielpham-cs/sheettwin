@@ -52,6 +52,10 @@ Rules:
 RESULT_PREFIX = "Result of {tool}:\n"
 NUMBERS_NOT_FOUND = ("These numbers in your answer do not appear in any query result: {numbers}. Run a query that "
                      "returns them (compute in SQL), or answer without them. Then call final_answer again.")
+PER_GROUP_MISSING = ("The question asks for one value per {col} (it says \"{said}\"), but no query you ran groups by "
+                     "{col}. Run one with GROUP BY {col} ORDER BY {col}, and one that sums the groups up (the figure "
+                     "over all of them, the lowest and the highest with their {col}). Lead the answer with that "
+                     "summary, then call final_answer with both result_ids; the per-{col} result is charted for you.")
 NEEDS_RESULT = ("Your answer states figures but cites no query result. Run the query that gives them, then call "
                 "final_answer with its result_ids.")
 

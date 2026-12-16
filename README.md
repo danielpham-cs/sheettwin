@@ -423,7 +423,9 @@ a read-only DuckDB connection without external access, with a timeout. Tool resu
 column when a filter finds nothing, the right column names after an unknown one, units that differ, a join that
 multiplies rows, OR mixed with AND without parentheses. Before an answer is returned, every number in it must appear in
 a query result; otherwise it goes back to the model once, and then carries a note. The answer lists its
-**sources** (sheets and ranges, only the months a query selected for a family) and, when asked, a **chart**. In the
+**sources** (sheets and ranges, only the months a query selected for a family) and a **chart**: the one the model
+made, or else one of a grouped result of three rows or more (a line over numbers such as layers or months, bars over
+names). In the
 chat UI the steps appear as they happen (`POST /api/workbooks/{id}/chat/stream`, server-sent events).
 
 `GET /api/workbooks/{id}/catalog` returns the catalog; `POST …/catalog/rebuild` builds it again.
@@ -587,7 +589,8 @@ query agent use it unchanged; its card warns the agent about columns empty for w
 - **What the agent is told**: every column of a dataset (name, unit, definition, value range) and its warnings are in
   the agent's system prompt, with rules for measurement data: never combine columns that measure the same quantity
   in different ways (use the one asked for, or the first, and say which), leave out 0 where it means nothing was
-  measured, and answer "per layer" with one value per layer, a summary and a line chart.
+  measured, and answer "per layer" with one value per layer, a summary and a line chart. A question that asks per
+  layer (or part) and gets an answer from no query grouped that way goes back to the model once.
 - **How it was computed**: every agent answer shows, read from its SQL by SheetIR rather than written by the model
   (`sheetir/agent/method.py`), the columns used (in words, with unit and definition), the rows kept and the grouping.
   The number check only proves that the answer's figures came from a query; this shows whether it was the right one.
