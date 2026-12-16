@@ -282,3 +282,14 @@ def test_a_fix_of_the_numbers_does_not_use_up_the_send_back_for_the_grouping(tmp
     errors = [s.result.get("error", "") for s in r.steps if s.tool == "final_answer"]
     assert "98765" in errors[0] and "GROUP BY layer" in errors[1] and errors[2] == ""
     assert r.chart and r.chart["x"] == "layer" and r.grounded  # the dataset's row count is SheetIR's, so it is checked
+
+
+def test_when_the_model_stops_a_grouped_result_is_still_charted(tmp_path):
+    h = _measurements(tmp_path)
+    per_layer = ("SELECT layer, AVG(c02_melt_pool_length_t80) AS avg_len FROM measurements "
+                 "WHERE c02_melt_pool_length_t80 > 0 GROUP BY layer ORDER BY layer")
+    r = answer("每層平均熔池長度是多少？", h, ScriptedAgent({"thought": "", "tool": "run_sql", "args": {"sql": per_layer}}),
+               lang="zh")  # the next call raises LLMError: the model server stopped answering
+    assert r.stopped == "llm_error" and r.chart and r.chart["x"] == "layer"
+    first = r.answer.split("| 1 | ")[1].split(" |")[0]
+    assert first.startswith("0.2") and len(first) <= 8  # six significant digits, not 0.27968010295126940

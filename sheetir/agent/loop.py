@@ -61,7 +61,10 @@ class AgentResult(BaseModel):
 
 
 def _table_md(res: dict, limit: int = 20) -> str:
-    cell = lambda v: "" if v is None else str(v).replace("|", "\\|").replace("\n", " ")  # noqa: E731
+    def cell(v):
+        if isinstance(v, float):
+            return f"{v:.6g}"
+        return "" if v is None else str(v).replace("|", "\\|").replace("\n", " ")
     lines = ["| " + " | ".join(res["columns"]) + " |", "|" + "---|" * len(res["columns"])]
     lines += ["| " + " | ".join(cell(v) for v in r) + " |" for r in res["rows"][:limit]]
     return "\n".join(lines)
@@ -150,7 +153,9 @@ def answer(question: str, catalog, llm, settings: Settings | None = None, lang: 
         text = MODEL_FAILED[key] if stopped == "llm_error" else STOPPED[key].format(n=s.agent.max_steps)
         if last:
             text += LAST_RESULT.get(lang, LAST_RESULT["en"]) + "\n\n" + _table_md(last[0])
-        return _result(text, lang, last, None, catalog, steps, [], stopped or "max_steps", llm, tools, t_start)
+        # the model stopped, but a grouped result it ran can still be shown as a chart
+        return _result(text, lang, last, _auto_chart(catalog, list(tools.results.values()), tools), catalog, steps, [],
+                       stopped or "max_steps", llm, tools, t_start)
 
     text, rids, chart_id = final
     used = [tools.results[r] for r in rids] or list(tools.results.values())

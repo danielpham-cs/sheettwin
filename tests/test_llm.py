@@ -170,3 +170,14 @@ def test_get_llm_follows_the_settings():
     assert get_llm(Settings(llm={"enabled": True, "base_url": "https://api.openai.com/v1"})) is None
     llm = get_llm(Settings(llm={"enabled": True, "model": "q", "max_concurrency": 2}))
     assert llm.model == "q" and llm.max_concurrency == 2 and llm.log_path.name == "llm.jsonl"
+
+
+@pytest.mark.parametrize("url, expected", [
+    ("http://192.168.63.184:11434/v1", "think"), ("http://my-ollama.lan/v1", "think"),
+    ("http://127.0.0.1:8000/v1", "chat_template_kwargs"), ("https://api.openai.com/v1", "none"),
+])
+def test_auto_thinking_switch_knows_ollama(url, expected):
+    """Left on auto, an Ollama endpoint got chat_template_kwargs, which Ollama ignores: Qwen3 thought before every
+    step of the agent, used up max_tokens and returned nothing."""
+    from sheetir.llm import LLM
+    assert LLM("m", url).thinking_param == expected
