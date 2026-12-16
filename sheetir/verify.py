@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import bisect
 import json
+import math
 import re
 import sqlite3
 import tempfile
@@ -106,6 +107,20 @@ def norm(v):
     if isinstance(v, (int, float)):
         return float(v)
     return str(v)
+
+
+def same_constant(a, b) -> bool:
+    """Equal constants, allowing the last-digit rounding of a float written back by openpyxl.
+
+    Excel stores up to 17 significant digits (0.050166601892135954); openpyxl writes 16 (0.05016660189213595), so a
+    workbook rebuilt from the IR can differ from the original by one unit in the last place without any loss in the IR.
+    """
+    if isinstance(a, bool) or isinstance(b, bool):
+        return a is b
+    x, y = norm(a), norm(b)
+    if isinstance(x, float) and isinstance(y, float):
+        return math.isclose(x, y, rel_tol=1e-14, abs_tol=0.0)
+    return x == y
 
 
 def excel_tables(wb) -> dict[str, dict]:
@@ -243,7 +258,7 @@ def verify(xlsx: str | Path, db: str | Path) -> dict:
             out.save(p)
             rebuilt, _ = read_xlsx(p)
         same = sum(1 for c, (k, v) in xl.items() if c in rebuilt and rebuilt[c][0] == k and
-                   (rebuilt[c][1] == v if k == "formula" else norm(rebuilt[c][1]) == norm(v)))
+                   (rebuilt[c][1] == v if k == "formula" else same_constant(rebuilt[c][1], v)))
         checks["rebuild"] = {"cells": len(xl), "identical": same, "pass": same == len(xl) == len(rebuilt)}
 
         # references

@@ -15,13 +15,14 @@ import re
 import sqlite3
 from collections import Counter, defaultdict
 
-from .refs import num_to_col
+from .refs import num_to_col, parse_ref
 from .report import KINDS
 from .store import table_bodies
 
 # Kinds that usually mean a wrong result, most telling first; the rest are risks or habits worth a look.
-LIKELY = ("row_mismatch", "inconsistent_formula", "hardcoded_in_formula_column", "broken_ref", "unknown_sheet", "cycle",
-          "missing_formula", "approximate_lookup", "unresolved_name", "unresolved_ref", "parse_error")
+LIKELY = ("row_mismatch", "inconsistent_formula", "range_omits_adjacent", "hardcoded_in_formula_column", "broken_ref",
+          "unknown_sheet", "cycle", "missing_formula", "approximate_lookup", "unresolved_name", "unresolved_ref",
+          "parse_error")
 SEV_ORDER = {"high": 0, "medium": 1, "low": 2}
 
 T = {
@@ -43,6 +44,10 @@ T = {
         "row_mismatch": "{cell}{row} reads {src}{src_val} from row {src_row}, while the other formulas in column {L} "
                         "read column {RL} on their own row. On row {row_n} that is {own}{own_val}, probably the "
                         "intended cell.",
+        "range_omits_adjacent": "{cell}{row} computes {fn} over {range} and leaves out {omitted}{omitted_val} right "
+                                "next to it, the same kind of value as the cells it covers. Values added at the edge "
+                                "of a range are easy to miss.",
+        "cells_n": " ({n} cells)", "and": " and ",
         "constant_many": "The number {v} is typed into {n} formulas (for example {cell}: {formula}). If it changes, "
                          "every copy has to be edited.",
         "constant_one": "The number {v} is typed into the formula of {cell}: {formula}. If it changes, it is easy to "
@@ -70,6 +75,7 @@ T = {
         "fix": {
             "follow": "Use the column's formula: {expected}.",
             "row_mismatch": "Point it at {own} instead of {src}.",
+            "range_omits_adjacent": "Widen the range to {wider}.",
             "hardcoded_constant": "Put {v} in one input cell and point the formulas at it.",
             "approximate_lookup": "Add an exact-match argument (FALSE, or 0 for MATCH).",
             "dynamic_ref": "If the address never changes, use a direct reference instead.",
@@ -100,6 +106,9 @@ T = {
         "missing_weak": "{cell}{row} 是空的，但{col}大部分是計算出來的。",
         "row_mismatch": "{cell}{row} 讀的是第 {src_row} 列的 {src}{src_val}，但 {L} 欄其他公式讀的都是同一列的 {RL} 欄。"
                         "在第 {row_n} 列應該是 {own}{own_val}。",
+        "range_omits_adjacent": "{cell}{row} 對 {range} 做 {fn}，卻漏掉緊鄰的 {omitted}{omitted_val}，那是和範圍內同類的值。"
+                                "在範圍邊上新增的值很容易漏算。",
+        "cells_n": "（{n} 格）", "and": "和",
         "constant_many": "數字 {v} 直接寫在 {n} 個公式裡（例如 {cell}：{formula}）。數字改變時，每一處都要改。",
         "constant_one": "數字 {v} 直接寫在 {cell} 的公式 {formula} 裡。數字改變時容易漏改。",
         "approximate_lookup": "{cell}（{formula}）查找文字時沒有用精確比對：除非清單已排序，否則可能取到錯的列。",
@@ -120,6 +129,7 @@ T = {
         "fix": {
             "follow": "改成同欄的公式：{expected}。",
             "row_mismatch": "把 {src} 改成 {own}。",
+            "range_omits_adjacent": "把範圍擴大到 {wider}。",
             "hardcoded_constant": "把 {v} 放到一個輸入儲存格，再讓公式引用它。",
             "approximate_lookup": "加上精確比對參數（FALSE，MATCH 則用 0）。",
             "dynamic_ref": "如果位址不會變，改用直接參照。",
@@ -141,6 +151,10 @@ _SEM_ROW = re.compile(r'^(\w+)\["(.*)"\]\.(\w+)$')
 _SEM_TOTAL = re.compile(r"^(\w+)\.total\.(\w+)$")
 _ROW_DETAIL = re.compile(r"reads (?P<src>\S+) from row (?P<row>\d+); .*\((?P<own>\S+) here\)")
 _CONST_DETAIL = re.compile(r"literal (?P<v>\S+) in .*\(applies to (?P<n>\d+) cells?\)")
+# A range that leaves out values next to it (sheetir.build.omission_detail): the function, its range, the runs of
+# cells left out (" and " between runs) and the range widened over them; A1 on the formula's own sheet.
+OMIT_DETAIL = re.compile(r"(?P<fn>[A-Z][A-Z0-9.]*)\((?P<range>[A-Z]+\d+:[A-Z]+\d+)\) leaves out (?P<cells>.+?), next "
+                         r"to its range and like the cells it adds; (?P<wider>[A-Z]+\d+:[A-Z]+\d+) would include")
 
 
 def value_text(raw) -> str:
@@ -357,6 +371,19 @@ class Explainer:
                          if own else "")
             text = t["row_mismatch"].format(**facts)
             fix = t["fix"]["row_mismatch"].format(**facts)
+        elif kind == "range_omits_adjacent" and (m := OMIT_DETAIL.match(issue.get("detail") or "")):
+            sheet, runs = cell_id.rsplit("!", 1)[0], m["cells"].split(" and ")
+            facts.update(fn=m["fn"], range=m["range"], wider=m["wider"],
+                         omitted=t["and"].join(f"{sheet}!{x}" for x in runs), omitted_val="")
+            if len(runs) == 1 and ":" not in runs[0]:
+                o = self.cell(f"{sheet}!{runs[0]}")
+                shown = value_text(o["cached"] if o["formula"] else o["value"]) if o else "—"
+                facts["omitted_val"] = t["val"].format(v=shown) if shown != "—" else ""
+            else:
+                n = sum((p.r2 - p.r1 + 1) * (p.c2 - p.c1 + 1) for p in map(parse_ref, runs))
+                facts["omitted_val"] = t["cells_n"].format(n=n)
+            text = t["range_omits_adjacent"].format(**facts)
+            fix = t["fix"]["range_omits_adjacent"].format(**facts)
         elif kind == "hardcoded_constant" and (m := _CONST_DETAIL.match(issue.get("detail") or "")):
             n = int(m["n"])
             text = t["constant_many" if n > 1 else "constant_one"].format(v=m["v"], n=n, cell=cell_id, formula=formula)

@@ -6,7 +6,8 @@
     "dev": "next dev",
     "build": "next build && node scripts/copy-to-backend.mjs",
     "lint": "eslint",
-    "screenshots": "node scripts/screenshots.mjs"
+    "screenshots": "node scripts/screenshots.mjs",
+    "readme-screenshots": "node scripts/readme-screenshots.mjs"
   },
   "dependencies": {
     "@codemirror/autocomplete": "^6.20.3",

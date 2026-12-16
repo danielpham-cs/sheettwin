@@ -83,6 +83,10 @@ const zh = {
     summary: (hasInstructions: boolean, docs: number) =>
       [hasInstructions ? "指示" : "", docs ? `${docs} 份文件` : ""].filter(Boolean).join(" · ") || "尚未設定",
     used: "參考了專案文件：",
+    rememberAsk: (term: string, meaning: string) => `要在這個專案記住「${term}」＝${meaning} 嗎？`,
+    rememberSave: "記住",
+    remembered: (term: string) => `已記住「${term}」，之後的提問都會用到`,
+    rememberFailed: "沒能記住，請稍後再試",
     excerpt: "節錄",
     openPage: (name: string, page: number) => `在新分頁開啟 ${name} 第 ${page} 頁`,
     errors: {
@@ -683,6 +687,7 @@ const zh = {
       clear: "清除這個沒被使用的值。如果它其實應該被使用，請改成讓正確的公式參照它。",
       fixed_value: (value: string) => `把公式換成目前的結果 ${value}，數值就不會每次開啟都改變。`,
       own_row: (from: string, to: string) => `把 ${from} 改成同一列的 ${to}。`,
+      widen_range: (from: string, to: string) => `把範圍 ${from} 擴大到 ${to}，把緊鄰卻漏掉的值算進去。`,
     },
     manual: "這個問題沒有自動修正。可以在下方自行修改儲存格，或在確定沒問題時忽略它。",
     cell: "儲存格",
@@ -722,9 +727,10 @@ const zh = {
     unresolved_name: "無法解析的已定義名稱。",
     array_formula: "陣列公式（CSE）：已處理，但值得檢查。",
     row_mismatch: "這個公式讀的是別一列的儲存格，而同欄其他公式都讀自己這一列：常是參照沒有跟著更新。",
+    range_omits_adjacent: "SUM（或 AVERAGE、MIN…）少算了：範圍旁邊緊鄰著同類的值，卻沒有被算進去。",
   } as Record<string, string>,
   issueTitle: {
-    inconsistent_formula: "同一欄的公式不一致", row_mismatch: "讀到別列的資料",
+    inconsistent_formula: "同一欄的公式不一致", row_mismatch: "讀到別列的資料", range_omits_adjacent: "範圍漏掉相鄰的值",
     hardcoded_in_formula_column: "公式欄裡的手打數值", missing_formula: "計算欄中的空白格",
     hardcoded_constant: "寫死在公式裡的常數", approximate_lookup: "非精確比對的查找",
     dynamic_ref: "動態參照（INDIRECT / OFFSET）", volatile: "易變函數（TODAY、NOW…）", orphan: "沒有被使用的值",
@@ -1030,6 +1036,10 @@ const en: typeof zh = {
     summary: (hasInstructions: boolean, docs: number) =>
       [hasInstructions ? "Instructions" : "", docs ? `${docs} doc${docs === 1 ? "" : "s"}` : ""].filter(Boolean).join(" · ") || "Not set",
     used: "Used project documents:",
+    rememberAsk: (term: string, meaning: string) => `Remember for this project: ${term} = ${meaning}?`,
+    rememberSave: "Remember",
+    remembered: (term: string) => `Remembered ${term}: later questions will use it`,
+    rememberFailed: "Could not remember it, try again later",
     excerpt: "excerpts",
     openPage: (name: string, page: number) => `Open ${name} at page ${page} in a new tab`,
     errors: {
@@ -1629,6 +1639,7 @@ const en: typeof zh = {
       clear: "Clear the unused value. If it should be used, point the right formula at it instead.",
       fixed_value: (value: string) => `Replace the formula with its current result, ${value}, so it no longer changes on every open.`,
       own_row: (from: string, to: string) => `Read ${to}, on the formula's own row, instead of ${from}.`,
+      widen_range: (from: string, to: string) => `Widen the range from ${from} to ${to}, so it takes in the values next to it.`,
     },
     manual: "There is no automatic fix for this one. Edit the cell below yourself, or ignore the issue if it is intended.",
     cell: "Cell",
@@ -1668,9 +1679,11 @@ const en: typeof zh = {
     unresolved_name: "A defined name that could not be resolved.",
     array_formula: "An array (CSE) formula: handled, but worth reviewing.",
     row_mismatch: "The formula reads a cell from another row, while the other formulas of its column read their own row: often a reference that was not updated.",
+    range_omits_adjacent: "A SUM (or AVERAGE, MIN…) stops short: values right next to its range, like the ones it covers, are left out.",
   },
   issueTitle: {
     inconsistent_formula: "Inconsistent formula in a column", row_mismatch: "Reads a value from another row",
+    range_omits_adjacent: "Range leaves out an adjacent value",
     hardcoded_in_formula_column: "Typed-in value in a formula column", missing_formula: "Empty cell in a calculated column",
     hardcoded_constant: "Constant hard-coded in formulas", approximate_lookup: "Approximate lookup over text keys",
     dynamic_ref: "Dynamic reference (INDIRECT / OFFSET)", volatile: "Changes on every open (TODAY, NOW…)", orphan: "Unused value",

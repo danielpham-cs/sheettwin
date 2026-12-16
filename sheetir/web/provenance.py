@@ -114,12 +114,27 @@ def user_tables(folder: Path) -> dict[str, list[dict]]:
     return json.loads(p.read_text(encoding="utf-8")).get("sheets", {}) if p.exists() else {}
 
 
-def save_user_tables(folder: Path, sheets: dict[str, list[dict]]) -> None:
+def save_user_tables(folder: Path, sheets: dict[str, list[dict]], inherited_from: str | None = None) -> None:
     p = folder / OVERRIDES
     if sheets:
-        p.write_text(json.dumps({"sheets": sheets, "updated": now()}, ensure_ascii=False, indent=2), encoding="utf-8")
+        rec = {"sheets": sheets, "updated": now(), **({"inherited_from": inherited_from} if inherited_from else {})}
+        p.write_text(json.dumps(rec, ensure_ascii=False, indent=2), encoding="utf-8")
     else:
         p.unlink(missing_ok=True)
+
+
+def tables_inherited_from(folder: Path) -> str | None:
+    """The result the user's table corrections were carried over from, when they were (see inherit_user_tables)."""
+    p = folder / OVERRIDES
+    return json.loads(p.read_text(encoding="utf-8")).get("inherited_from") if p.exists() else None
+
+
+def _latest_same_name(folder: Path, marker: str) -> Path | None:
+    """The most recent other upload with the same file name that has `marker`."""
+    name = read(folder)["name"].lower()
+    others = [f for f in folder.parent.iterdir() if f != folder and (f / MANIFEST).exists() and (f / marker).exists()
+              and read(f)["name"].lower() == name]
+    return max(others, key=lambda f: read(f).get("last_seq", 0)) if others else None
 
 
 def ignored(folder: Path) -> list[dict]:
@@ -139,12 +154,21 @@ def inherit_ignored(folder: Path) -> None:
     """Give a new version the ignores of the most recent other upload with the same file name."""
     if (folder / IGNORED).exists():
         return
-    name = read(folder)["name"].lower()
-    others = [f for f in folder.parent.iterdir() if f != folder and (f / MANIFEST).exists() and (f / IGNORED).exists()
-              and read(f)["name"].lower() == name]
-    if others:
-        latest = max(others, key=lambda f: read(f).get("last_seq", 0))
+    latest = _latest_same_name(folder, IGNORED)
+    if latest is not None:
         save_ignored(folder, ignored(latest))
+
+
+def inherit_user_tables(folder: Path) -> str | None:
+    """Give a new version the table corrections of the most recent other upload with the same file name, so the user
+    does not draw the same tables again. Returns the id of the result they came from, or None."""
+    if (folder / OVERRIDES).exists():
+        return None
+    latest = _latest_same_name(folder, OVERRIDES)
+    if latest is None:
+        return None
+    save_user_tables(folder, user_tables(latest), inherited_from=latest.name)
+    return latest.name
 
 
 def source_file(folder: Path) -> Path | None:

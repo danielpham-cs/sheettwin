@@ -24,7 +24,7 @@ import sqlite3
 
 from openpyxl.formula.tokenizer import Token, Tokenizer
 
-from .explain import _SEM_ROW, Explainer
+from .explain import _SEM_ROW, OMIT_DETAIL, Explainer
 from .refs import addr, num_to_col, parse_ref
 from .store import table_bodies
 
@@ -187,6 +187,36 @@ class GridBuilder:
             for r in rows:
                 parts = [p for p in (self.block_label(sheet, r), self._text(sheet, r, lab) if lab else None) if p]
                 row_labels[r] = " · ".join(dict.fromkeys(parts)) or None
+        elif kind == "range_omits_adjacent" and (m := OMIT_DETAIL.match(issue.get("detail") or "")):
+            # the values left out nearest the range, the range's own cells at that edge, and the total
+            rng = parse_ref(m["range"])
+            left = [(r, cc) for x in map(parse_ref, m["cells"].split(" and "))
+                    for r in range(x.r1, x.r2 + 1) for cc in range(x.c1, x.c2 + 1)]
+            highlight = [t.value for t in _tokens(c["formula"]) if t.type == Token.OPERAND and t.subtype == Token.RANGE
+                         and (p := parse_ref(t.value)) is not None
+                         and (p.r1, p.c1, p.r2, p.c2) == (rng.r1, rng.c1, rng.r2, rng.c2)][:1]
+            if rng.c1 == rng.c2 == col:
+                above = sorted(r for r, _ in left if r < rng.r1)[-2:]
+                below = sorted(r for r, _ in left if r > rng.r2)[:2]
+                keep = {row, *above, *below}
+                if above:
+                    keep |= {rng.r1, min(rng.r1 + 1, rng.r2)}
+                if below:
+                    keep |= {max(rng.r2 - 1, rng.r1), rng.r2}
+                rows = sorted(keep)
+                lab = lab or self.label_col(sheet, rows[0], col)
+                cols = {col} | ({lab} if lab else set())
+            else:
+                before = sorted(cc for _, cc in left if cc < rng.c1)
+                after = sorted(cc for _, cc in left if cc > rng.c2)
+                both = before and after  # at most five columns: one left out on each side then
+                before, after = before[-1 if both else -2:], after[:1 if both else 2]
+                cols = {col, *before, *after} | ({rng.c1} if before else set()) | ({rng.c2} if after else set())
+                cols |= {lab} if lab else set()
+                rows = [row]
+            for r, cc in left:
+                if r in rows and cc in cols:
+                    marks[f"{num_to_col(cc)}{r}"] = "ref_good"
         else:
             for _, cc in reads:
                 if len(cols) < MAX_COLS:
