@@ -4,6 +4,10 @@
 the workbook into a verified Python model you can ask questions of and run what-if scenarios on, without ever
 changing the original file.**
 
+An **AI agent** on a local language model works on the workbook for you: it finds the right tables, writes queries,
+runs what-if on the verified model, draws charts and proposes corrections, and every number it gives is checked
+against the data before you see it ([the AI stack](#the-ai-stack)).
+
 It runs on your own machine. A language model is optional, and with a local one no data leaves the machine. Our
 reference setup serves a 35B open-weight model on two Intel Arc Pro B70 cards, next to the app
 ([details](#running-on-intel-arc-pro-b70)).
@@ -95,6 +99,43 @@ flowchart LR
 
 Details: [how SheetIR reads a workbook](docs/how-it-works.md) · [Python twin and history](docs/twin.md) ·
 [chat and the language model](docs/chat.md)
+
+## The AI stack
+
+SheetTwin is neuro-symbolic by design. Code does what must be exact (reading formulas, finding errors,
+recalculating), and the language model does what needs language (understanding the question, choosing a tool,
+explaining the result). The model never works on the raw file: it works inside a model of the workbook that has
+already been checked.
+
+```mermaid
+flowchart LR
+    U["Question"] --> R["Router<br/>(LLM, structured output)"]
+    R --> AG["Agent loop<br/>one tool call per step"]
+    AG <--> TL["Tools<br/>search · describe · SQL · chart<br/>what-if · sensitivity · goal seek<br/>propose a correction"]
+    TL --> SL["Semantic layer<br/>clean tables, cards, units, relations"]
+    TL --> TW["Verified Python twin"]
+    AG --> GR["Guardrails<br/>every number checked,<br/>sources listed"]
+    GR --> H["Answer"]
+    TL -. "a proposed change" .-> HU["A person approves"]
+    AG <--> M["Local LLM<br/>Qwen3.6-35B-A3B FP8<br/>vLLM on 2× Arc Pro B70"]
+```
+
+| Layer | What SheetTwin uses |
+|---|---|
+| **Agent and tool use** | One agent in a tool-use loop (`sheetir/agent/`): each step is one JSON action, validated against a schema and sent back with the error when it does not fit. Tools: `search_catalog`, `describe_table`, `run_sql`, `make_chart`, `model_cells`, `what_if`, `sensitivity`, `goal_seek`, `propose_correction` |
+| **Grounding** | A question about data must come with a query that SheetTwin runs. Every number in the reply must appear in a query or what-if result; a reply that fails is rewritten once, then replaced by the query result or marked with the numbers that could not be checked. Answers list the sheets and ranges they read |
+| **Guardrails** | SQL is parsed before it runs (one `SELECT`, catalog tables only, no file functions) on a read-only DuckDB connection with no external access and a timeout. A model endpoint outside the machine and the local network is refused by default |
+| **Semantic layer and context engineering** | The model is not given the file. It gets a catalog of clean tables with typed columns, units, relations and a card per table, hints inside tool results (the values a column really holds, a join that multiplies rows), the project's instructions and documents, and terms from the conversation that the user confirmed |
+| **Retrieval** | BM25 over the table cards and over passages of the project's documents, with local embeddings as an option |
+| **LLM-assisted table reading** | Regions the layout rules are unsure of are sent to the model as text; its answer is validated and kept only if it holds |
+| **Human in the loop** | The model can propose a change to the data but has no tool to approve one. A person approves it, and only then does it become a new version of the file |
+| **Model and serving** | Open weights: Qwen3.6-35B-A3B (mixture-of-experts) in FP8, served by vLLM for Intel XPU with tensor parallelism across two Arc Pro B70 cards ([below](#running-on-intel-arc-pro-b70)). Any OpenAI-compatible endpoint works (vLLM, llama.cpp, Ollama) |
+| **MCP** | `sheetir mcp` serves the same tools to any Model Context Protocol client, read-only ([reference](docs/reference.md#mcp-server)) |
+| **Classic ML** | Optional LightGBM classifiers trained on StatSheets recognize header rows (`--tables model`; hand-set weights are the default) |
+| **Evaluation** | The same model (`gpt-5.4-mini`) and 180 questions on generated workbooks, on three systems: workbook pasted into the prompt 38.3%, agent on raw sheets 73.3%, full pipeline 100%. With a local model (`qwen3:30b-a3b`, sample workbook), enforcing the checks takes grounded Q&A from 23/28 to 28/28 ([benchmarks](docs/benchmarks.md)) |
+
+What the language model is **not** used for: finding the errors and recalculating the workbook. Those are rules and
+verified code, so the same file always gives the same findings.
 
 ## Results
 
