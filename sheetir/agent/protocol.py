@@ -7,7 +7,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 Tool = Literal["search_catalog", "describe_table", "run_sql", "make_chart", "model_cells", "what_if", "sensitivity",
-               "goal_seek", "propose_correction", "final_answer"]
+               "goal_seek", "propose_correction", "find_values", "propose_value_change", "final_answer"]
 
 
 class AgentAction(BaseModel):

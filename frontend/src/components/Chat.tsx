@@ -12,11 +12,12 @@ import {
   Bar, BarChart, CartesianGrid, Cell, Legend, Line, LineChart, Pie, PieChart, ResponsiveContainer, Scatter, ScatterChart,
   Tooltip, XAxis, YAxis,
 } from "recharts";
-import { api, type AgentChart, type AgentStep, type ChatMessage, type LlmStatus, type Project, type Provenance, type Summary, type Workbook } from "@/lib/api";
+import { api, type AgentChart, type AgentStep, type AnswerMethod, type DatasetSource, type ChatMessage, type LlmStatus, type Project, type Provenance, type Summary, type Workbook } from "@/lib/api";
 import { cellTitle, humanizeProse, niceLabel, wordsFor } from "@/lib/labels";
 import type { ChatControls } from "@/components/ChatList";
 import { ProjectBadge, projectName } from "@/components/ProjectMenu";
 import { StatusBadge } from "@/components/ParseStatus";
+import { filterText, scopeText } from "@/lib/datasetScope";
 import { useI18n } from "@/lib/i18n";
 import { useChartPalette } from "@/lib/theme";
 
@@ -198,7 +199,9 @@ function StepLine({ step }: { step: AgentStep }) {
 }
 
 function ChartBlock({ chart }: { chart: AgentChart }) {
+  const { t } = useI18n();
   const { CAT, INK } = useChartPalette();
+  const num = (v: number) => v.toLocaleString(t.locale, { maximumFractionDigits: 4 });
   const data = chart.data.map((d) => ({ ...d, [chart.x]: d[chart.x] === null ? "—" : String(d[chart.x]) }));
   const axis = { stroke: INK.muted, tick: { fill: INK.secondary, fontSize: 11 } };
   const tooltip = <Tooltip contentStyle={{ background: INK.popover, border: `1px solid ${INK.border}`, borderRadius: 12, fontSize: 12 }} />;
@@ -224,9 +227,14 @@ function ChartBlock({ chart }: { chart: AgentChart }) {
     body = (
       <LineChart data={data}>
         <CartesianGrid stroke={INK.grid} strokeDasharray="3 3" vertical={false} />
-        <XAxis dataKey={chart.x} {...axis} /><YAxis {...axis} width={70} />
+        {/* measurements over layers: the axis spans the values, not 0 to the top, and 250 points need no dots */}
+        <XAxis dataKey={chart.x} {...axis} {...(chart.dataset ? { minTickGap: 16 } : {})} />
+        <YAxis {...axis} width={70} {...(chart.dataset ? { domain: ["auto", "auto"] as [string, string] } : {})} />
         {tooltip}{chart.y.length > 1 && <Legend wrapperStyle={{ fontSize: 11 }} />}
-        {chart.y.map((y, i) => <Line key={y} dataKey={y} stroke={CAT[i % CAT.length]} strokeWidth={2} dot={{ r: 2.5 }} />)}
+        {chart.y.map((y, i) => (
+          <Line key={y} dataKey={y} stroke={CAT[i % CAT.length]} strokeWidth={chart.dataset && data.length > 60 ? 1.5 : 2}
+            dot={chart.dataset && data.length > 60 ? false : { r: 2.5 }} isAnimationActive={!chart.dataset || data.length <= 60} />
+        ))}
       </LineChart>
     );
   } else {
@@ -243,17 +251,70 @@ function ChartBlock({ chart }: { chart: AgentChart }) {
     <div className="mt-4 rounded-lg border border-white/[0.06] bg-surface/80 p-3">
       {chart.title && <p className="mb-2 text-sm font-medium text-zinc-200">{chart.title}</p>}
       <div className="h-64 w-full"><ResponsiveContainer>{body}</ResponsiveContainer></div>
+      {chart.extremes && (
+        <p className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-zinc-400">
+          {(["low", "high"] as const).map((k) => (
+            <span key={k}>
+              {t.chat.agent[k]}<span className="font-mono text-zinc-300">{chart.x} {String(chart.extremes![k].x)}</span>
+              {" = "}<span className="tabular-nums text-zinc-100">{num(chart.extremes![k].y)}</span>
+            </span>
+          ))}
+        </p>
+      )}
     </div>
   );
 }
 
-/** The agent's answer: model and number check, its chart, the sheets it read, and its steps. */
-function AgentMeta({ meta, onOpenSource }: { meta: NonNullable<Message["meta"]>; onOpenSource: (cell: string, workbook?: string) => void }) {
+/** How the answer's results were computed, as SheetIR read it from the queries: columns (in words, with unit and
+ * definition), the rows kept, and the grouping. A reader can check the query without reading SQL. */
+function MethodBlock({ methods }: { methods: AnswerMethod[] }) {
+  const { t } = useI18n();
+  const a = t.chat.agent;
+  const shown = methods.filter((m) => m.columns.length || m.filters.length || m.group_by.length).slice(0, 3);
+  if (!shown.length) return null;
+  return (
+    <div title={a.methodHint} className="mt-3 rounded-lg border border-white/[0.07] bg-white/[0.02] px-3 py-2 text-xs text-zinc-300">
+      <p className="mb-1 flex items-center gap-1.5 font-medium text-zinc-200"><ListTree className="size-3.5 text-blue-300" />{a.method}</p>
+      {shown.map((m, i) => (
+        <dl key={i} className={`grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 ${i ? "mt-2 border-t border-white/5 pt-2" : ""}`}>
+          {m.columns.length > 0 && (<>
+            <dt className="text-zinc-500">{a.methodColumns}</dt>
+            <dd className="space-y-0.5">
+              {m.columns.map((c) => (
+                <div key={c.name}>
+                  <code className="font-mono text-cyan-100">{c.name}</code>
+                  {c.label && <span className="text-zinc-300"> · {c.label}</span>}
+                  {c.unit && !["N/A", "NA", "-"].includes(c.unit) && <span className="text-zinc-400"> ({c.unit})</span>}
+                  {c.definition && <span className="text-zinc-500"> — {c.definition}</span>}
+                </div>
+              ))}
+            </dd>
+          </>)}
+          {m.filters.length > 0 && (<>
+            <dt className="text-zinc-500">{a.methodFilters}</dt>
+            <dd className="font-mono text-zinc-300">{m.filters.join(" · ")}</dd>
+          </>)}
+          {m.group_by.length > 0 && (<>
+            <dt className="text-zinc-500">{a.methodGroup}</dt>
+            <dd className="font-mono text-zinc-300">{m.group_by.join(", ")}</dd>
+          </>)}
+        </dl>
+      ))}
+    </div>
+  );
+}
+
+/** The agent's answer: model and number check, its chart, how it was computed, the sheets it read, and its steps. */
+function AgentMeta({ meta, workbook, onOpenSource, onOpenRows }: {
+  meta: NonNullable<Message["meta"]>; workbook?: string | null; onOpenSource: (cell: string, workbook?: string) => void;
+  onOpenRows?: (workbook: string, source: DatasetSource) => void;
+}) {
   const { t } = useI18n();
   const steps = meta.steps ?? [];
   return (
     <>
       {meta.chart && <ChartBlock chart={meta.chart} />}
+      {!!meta.method?.length && <MethodBlock methods={meta.method} />}
       <div className="mt-4 space-y-3 border-t border-white/5 pt-3 text-xs">
         <div className="flex flex-wrap items-center gap-2">
           <span className="flex items-center gap-1.5 rounded-lg bg-blue-500/10 px-2 py-0.5 text-blue-200">
@@ -277,7 +338,19 @@ function AgentMeta({ meta, onOpenSource }: { meta: NonNullable<Message["meta"]>;
         {!!meta.provenance?.length && (
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="text-zinc-500">{t.chat.agent.sources}:</span>
-            {meta.provenance.slice(0, 16).map((p) => (
+            {meta.provenance.slice(0, 16).map((p) => p.dataset ? (
+              // a dataset: the rows the query read, opened in the data browser
+              <button
+                key={`${p.workbook_id ?? ""}|${p.sheet}|${p.range}`}
+                title={`${p.workbook ? `${p.workbook} · ` : ""}${p.table_title ?? ""} · ${t.chat.agent.openRows}`}
+                onClick={() => { const w = p.workbook_id ?? workbook; if (w && p.dataset) onOpenRows?.(w, p.dataset); }}
+                className="flex items-center gap-1 rounded-md border border-cyan-400/20 bg-cyan-500/[0.07] px-2 py-0.5 text-xs text-cyan-100 transition hover:bg-cyan-500/20"
+              >
+                <Database className="size-3" />
+                <span>{p.sheet} · {scopeText(p.dataset, t.dataset.scope, false)}</span>
+                {(p.dataset.filters ?? []).map((f) => <span key={f} className="font-mono text-cyan-200/80">· {filterText(f, () => null)}</span>)}
+              </button>
+            ) : (
               <button
                 key={`${p.workbook_id ?? ""}|${p.sheet}!${p.range}`}
                 title={`${p.workbook ? `${p.workbook} · ` : ""}${p.table_title ?? ""} · ${t.chat.agent.openSource}`}
@@ -435,6 +508,8 @@ type Props = {
   onNewData: () => void;
   onShowGraph: (cell: string, workbook?: string) => void;
   onOpenSource: (cell: string, workbook?: string) => void;
+  /** Open the rows of a dataset an answer's query read in the data browser. */
+  onOpenRows?: (workbook: string, source: DatasetSource) => void;
   /** The project the chat belongs to: its files (one per file name) are what the AI answers from; `activeFile` is
    * the one on screen, which cell addresses and questions about structure or issues are about. */
   context?: { project: Project; files: Workbook[]; activeFile: string | null };
@@ -447,9 +522,11 @@ type Props = {
   onShowReport: () => void;
   /** Open a history record an answer made (an analysis S12, or a correction C13 to approve) in the twin view. */
   onOpenRecord?: (ref: string) => void;
+  /** Starting questions in place of the workbook ones (a dataset has its own). */
+  suggestions?: { title: string; prompt: string }[];
 };
 
-export function Chat({ summary, messages, pending, busy = false, conversation, liveSteps = [], llm, onSend, onNewData, onShowGraph, onOpenSource, onNavigate, onShowReport, onOpenRecord, context, knowledge }: Props) {
+export function Chat({ summary, messages, pending, busy = false, conversation, liveSteps = [], llm, onSend, onNewData, onShowGraph, onOpenSource, onOpenRows, onNavigate, onShowReport, onOpenRecord, context, knowledge, suggestions }: Props) {
   const { t } = useI18n();
   const [draft, setDraft] = useState("");
   const scroller = useRef<HTMLDivElement>(null);
@@ -603,7 +680,7 @@ export function Chat({ summary, messages, pending, busy = false, conversation, l
               <p className="mt-3 max-w-xl text-sm leading-relaxed text-zinc-400">{t.chat.about.desc}</p>
               {summary ? (
                 <div className="mt-6 grid w-full grid-cols-1 gap-3 sm:grid-cols-2">
-                  {t.chat.suggestions.map(({ title, prompt }, i) => {
+                  {(suggestions ?? t.chat.suggestions).map(({ title, prompt }, i) => {
                     const Icon = SUGGESTION_ICONS[i];
                     return (
                     <motion.button
@@ -703,7 +780,7 @@ export function Chat({ summary, messages, pending, busy = false, conversation, l
                         {m.meta?.fallback && <ReplyMeta meta={m.meta} />}
                         <Markdown text={m.content} onCell={(id) => submit(id)} nameOf={nameOf(m)} />
                         {m.meta?.source === "llm" && <ReplyMeta meta={m.meta} />}
-                        {m.meta?.source === "agent" && <AgentMeta meta={m.meta} onOpenSource={onOpenSource} />}
+                        {m.meta?.source === "agent" && <AgentMeta meta={m.meta} workbook={m.workbook} onOpenSource={onOpenSource} onOpenRows={onOpenRows} />}
                         {!!m.meta?.records?.length && (
                           <div className="mt-3 flex flex-wrap gap-2">
                             {m.meta.records.map((ref) => {
@@ -725,10 +802,18 @@ export function Chat({ summary, messages, pending, busy = false, conversation, l
                           <p className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-zinc-500">
                             <BookOpen className="size-3.5 text-blue-300" />{t.knowledge.used}
                             {m.meta.knowledge.map((d) => (
-                              <button key={d.id} onClick={knowledge?.onOpen}
-                                className="rounded-md border border-blue-400/20 bg-blue-500/[0.07] px-1.5 py-0.5 text-blue-200 hover:bg-blue-500/15">
-                                {d.name}{d.whole ? "" : ` (${t.knowledge.excerpt})`}
-                              </button>
+                              <span key={d.id} className="inline-flex flex-wrap items-center gap-1">
+                                <button onClick={knowledge?.onOpen}
+                                  className="rounded-md border border-blue-400/20 bg-blue-500/[0.07] px-1.5 py-0.5 text-blue-200 hover:bg-blue-500/15">
+                                  {d.name}{d.whole ? "" : ` (${t.knowledge.excerpt})`}
+                                </button>
+                                {/* The pages the passages came from: each opens the document there */}
+                                {context && (d.pages ?? []).slice(0, 8).map((p) => (
+                                  <a key={p} href={api.docFileUrl(context.project.id, d.id, p)} target="_blank" rel="noreferrer"
+                                    title={t.knowledge.openPage(d.name, p)}
+                                    className="rounded-md border border-blue-400/15 px-1.5 py-0.5 tabular-nums text-blue-200/90 hover:bg-blue-500/15">p.{p}</a>
+                                ))}
+                              </span>
                             ))}
                           </p>
                         )}

@@ -43,7 +43,8 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from .. import fixes
+from .. import dataset as datasets
+from .. import dataset_edits, fixes
 from ..history import ANALYSES, CHANGES, History, HistoryError, parse_ref, summary
 from ..transpile import decode
 from .. import xl
@@ -92,7 +93,8 @@ def _workbook(pid: str, wid: str) -> dict:
     if wid not in projects.workbooks_of(data, pid, web._workbook_ids()):
         raise HTTPException(404, f"workbook {wid} is not in this project")
     folder = web._folder(wid)
-    web._db_path(wid)  # 404 if it was never parsed
+    if not datasets.is_dataset(folder):  # a dataset has no IR, its files are what is corrected (dataset_edits.py)
+        web._db_path(wid)  # 404 if it was never parsed
     rec = provenance.read(folder)
     return {"id": wid, "name": rec["name"], "sha256": rec["sha256"]}
 
@@ -299,6 +301,8 @@ def _version_diff(old_id: str, new_id: str, author: str | None = None, created: 
     versions = {e["id"]: e["version"] for e in provenance.catalog(web.data_dir())}
     side = lambda wid: {"ref": f"v{versions.get(wid, '?')}", "kind": "version", "workbook": wid,  # noqa: E731
                         "note": None, "author": author, "created": created}
+    if datasets.is_dataset(web._folder(new_id)):
+        return _dataset_version_diff(old_id, new_id, side(old_id), side(new_id))
     old_db, new_db = web._db_path(old_id), web._db_path(new_id)
     contents = provenance.diff(new_db, old_db)
     e_old, e_new = Engine.cached(old_db), Engine.cached(new_db)
@@ -324,6 +328,25 @@ def _version_diff(old_id: str, new_id: str, author: str | None = None, created: 
             "n_cells": len(diff), "n_inputs": sum(contents["counts"].values()),
             "truncated": len(diff) > MAX_LISTED or contents["truncated"],
             "sheets_added": contents["sheets_added"], "sheets_removed": contents["sheets_removed"]}
+
+
+def _dataset_version_diff(old_id: str, new_id: str, a: dict, b: dict) -> dict:
+    """Two versions of a dataset: the values that differ (`inputs`, as a workbook's changed cells), with the name of
+    their column; no formula cells (`cells` empty)."""
+    web = _web()
+    new_folder = web._folder(new_id)
+    d = dataset_edits.diff(web._folder(old_id), new_folder)
+    labels = {e["index"]: e.get("label") for e in dictionary_columns(new_folder)}
+    inputs = [{"cell": c["cell"], "label": labels.get(c["column"]), "a": c["a"], "b": c["b"],
+               "delta": _number_delta(c["a"], c["b"])} for c in d["cells"]]
+    return {"a": a, "b": b, "same_workbook": False, "inputs": inputs, "cells": [], "n_cells": 0,
+            "n_inputs": len(inputs), "truncated": d["truncated"],
+            "sheets_added": d["files"]["added"], "sheets_removed": d["files"]["removed"]}
+
+
+def dictionary_columns(folder: Path) -> list[dict]:
+    from .. import dictionary
+    return dictionary.current(folder).get("columns", [])
 
 
 @router.get("/api/projects/{pid}/history/{ref}/diff")
@@ -561,6 +584,8 @@ def make_proposal(h: History, kind: str, wb: dict, edits: dict, params: dict, au
     if not isinstance(edits, dict) or not edits or len(edits) > MAX_EDITS:
         raise HistoryError(400, f"a correction changes between 1 and {MAX_EDITS} cells")
     folder = folder or _web()._folder(wb["id"])
+    if datasets.is_dataset(folder):
+        return _dataset_proposal(h, kind, wb, edits, params, author, source, folder)
     src = provenance.source_file(folder)
     if src is None:
         raise HistoryError(404, "the original workbook is no longer stored")
@@ -585,6 +610,22 @@ def make_proposal(h: History, kind: str, wb: dict, edits: dict, params: dict, au
         impact = {k: r[k] for k in ("outputs", "changed", "n_changed", "truncated", "warnings", "notices", "trust")}
     result = {"impact": impact, "formula_edits": len(canon) - len(values)}
     return h.add(kind, wb, author, source, canon, params=params, result=result, twin_status=eng.check["status"])
+
+
+def _dataset_proposal(h: History, kind: str, wb: dict, edits: dict, params: dict, author: str, source: str,
+                      folder: Path) -> dict:
+    """A correction of a dataset's values: each address (part01/L0005.csv!B12) must exist and the value be a number.
+    There are no formulas, so no effect on outputs to compute: the old and new values are what a reviewer sees."""
+    try:
+        checked = dataset_edits.check(folder, edits)
+    except (dataset_edits.EditError, datasets.DatasetError) as exc:
+        raise HistoryError(400, str(exc)) from exc
+    canon = {addr: new for addr, (_, new) in checked.items()}
+    names = {e["index"]: e.get("label") for e in dictionary_columns(folder)}
+    params = {**params, "old": {addr: old for addr, (old, _) in checked.items()},
+              "labels": {addr: names.get(dataset_edits.parse(addr)[1]) for addr in canon}}
+    return h.add(kind, wb, author, source, canon, params=params, result={"impact": None, "formula_edits": 0},
+                 twin_status=None)
 
 
 def _propose(pid: str, kind: str, wb: dict, edits: dict, params: dict, by: str | None) -> dict:
@@ -627,6 +668,8 @@ def propose_revert(pid: str, req: RevertRequest):
             raise HTTPException(400, "say why the older version should come back (reason)")
         wb = _workbook(pid, req.workbook)
         web = _web()
+        if datasets.is_dataset(web._folder(req.workbook)):
+            return _dataset_revert(pid, wb, req)
         old_db = web._db_path(req.to)
         old_rec = provenance.read(web._folder(req.to))
         if old_rec["name"].lower() != wb["name"].lower():
@@ -641,6 +684,26 @@ def propose_revert(pid: str, req: RevertRequest):
         version = next((e["version"] for e in provenance.catalog(web.data_dir()) if e["id"] == req.to), None)
         params = {"reason": req.reason.strip()[:2000], "to": req.to, "to_name": f"v{version}" if version else req.to}
         return _propose(pid, "revert", wb, edits, params, req.by)
+
+
+def _dataset_revert(pid: str, wb: dict, req) -> dict:
+    """Bringing back an older version of a dataset: every value that differs gets the older one. Approved, the files
+    are the older version's again, so that version is reused and becomes the newest (dataset.finish)."""
+    web = _web()
+    old_folder = web._folder(req.to)
+    if provenance.read(old_folder)["name"].lower() != wb["name"].lower() or not datasets.is_dataset(old_folder):
+        raise HTTPException(400, f"{req.to} is not a version of {wb['name']}")
+    d = dataset_edits.diff(web._folder(wb["id"]), old_folder, limit=MAX_EDITS + 1)
+    if d["files"]["added"] or d["files"]["removed"]:
+        raise HTTPException(400, "the versions have different files: upload the older files again instead")
+    if d["truncated"]:
+        raise HTTPException(400, f"more than {MAX_EDITS} values differ: upload the older files again instead")
+    edits = {c["cell"]: c["b"] for c in d["cells"]}
+    if not edits:
+        raise HTTPException(400, "the two versions hold the same values")
+    version = next((e["version"] for e in provenance.catalog(web.data_dir()) if e["id"] == req.to), None)
+    params = {"reason": req.reason.strip()[:2000], "to": req.to, "to_name": f"v{version}" if version else req.to}
+    return _propose(pid, "revert", wb, edits, params, req.by)
 
 
 def _latest(wid: str) -> str | None:
@@ -669,6 +732,14 @@ def approve(pid: str, ref: str, req: ByRequest | None = None):
         if latest != rec["workbook"]:
             raise HistoryError(409, f"{rec['ref']} was proposed on an older version; the newest is {latest}: "
                                     "propose it again on that one")
+        folder = web._folder(rec["workbook"])
+        if datasets.is_dataset(folder):  # a copy of its files with the values changed, as the next version
+            try:
+                res = dataset_edits.new_version(web.data_dir(), folder, rec["changes"])
+            except (dataset_edits.EditError, datasets.DatasetError) as exc:
+                raise HistoryError(422, f"the corrected dataset could not be made: {exc}") from exc
+            projects.follow(web.data_dir(), rec["workbook"], res["id"])
+            return {"workbook": res["id"], "duplicate": res["duplicate"]}
         src = _editable(rec["workbook"])
         data = fixes.apply(src, rec["changes"], web._db_path(rec["workbook"]))
         res = web._ingest(data, provenance.read(web._folder(rec["workbook"]))["name"])

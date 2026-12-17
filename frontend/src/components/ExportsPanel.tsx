@@ -302,7 +302,7 @@ function SourceCard({ workbook: w, versions, onOpenCell }: { workbook: Workbook;
         {row(s.modified, when(w.file_modified))}
         {row(s.firstUploaded, when(w.first_uploaded))}
         {row(s.lastUploaded, <>{when(w.last_uploaded)}{w.uploads > 1 && <span className="text-zinc-500"> · {s.uploads(w.uploads)}</span>}</>)}
-        {row(s.parsed, <>{when(w.built_at)}<span className="block text-zinc-500">{s.parsedWith(w.sheetir_version, w.ir_schema, w.table_scorer)}</span></>)}
+        {row(s.parsed, <>{when(w.built_at)}{w.kind !== "dataset" && <span className="block text-zinc-500">{s.parsedWith(w.sheetir_version, w.ir_schema, w.table_scorer)}</span>}</>)}
       </dl>
       <p className="mt-2 text-[11px] leading-relaxed text-zinc-500">{s.idHint}</p>
 

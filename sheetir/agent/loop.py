@@ -12,6 +12,7 @@ run out, the answer says so honestly and shows the last query's result instead o
 from __future__ import annotations
 
 import json
+import re
 import time
 from typing import Callable
 
@@ -21,13 +22,25 @@ from ..config import Settings, get_settings
 from ..llm import LLMError
 from ..understand import LANGUAGE_NAME, question_language, text_language, ungrounded_numbers
 from .prompts import (
-    LAST_RESULT, MODEL_FAILED, NEEDS_RESULT, NUMBERS_NOT_FOUND, RESULT_PREFIX, STOPPED, UNVERIFIED_NOTE, system_prompt,
+    LAST_RESULT, MODEL_FAILED, NEEDS_RESULT, NUMBERS_NOT_FOUND, PER_GROUP_MISSING, RESULT_PREFIX, STOPPED,
+    UNVERIFIED_NOTE, datasets_prompt, system_prompt,
 )
+from ..dataset import is_dataset_card
 from .protocol import AgentAction, Step
+from .method import method
 from .provenance import provenance
 from .tools import Toolbox, jsonable
 
 MAX_RESULT_CHARS = 7000
+
+# "per layer" in a question about a dataset: one value per layer is asked for, not one figure over all of them
+PER_GROUP = {
+    "layer": re.compile(r"每一?[個个]?層|各層|逐層|分層|per[- ]layer|each layer|every layer|by layer|layer[- ]by[- ]layer",
+                        re.IGNORECASE),
+    "part": re.compile(r"每一?[個个]?零件|各零件|per[- ]part|each part|every part|by part", re.IGNORECASE),
+}
+AUTO_CHART_MIN_ROWS = 3
+AUTO_CHART_MAX_Y = 4
 
 
 class AgentResult(BaseModel):
@@ -36,6 +49,7 @@ class AgentResult(BaseModel):
     results: list[dict]            # the run_sql results the answer rests on (rows for display)
     chart: dict | None = None
     provenance: list[dict] = []
+    method: list[dict] = []        # how each result was computed, read from its SQL (method.py)
     steps: list[Step] = []
     grounded: bool = True
     ungrounded: list[str] = []
@@ -47,7 +61,10 @@ class AgentResult(BaseModel):
 
 
 def _table_md(res: dict, limit: int = 20) -> str:
-    cell = lambda v: "" if v is None else str(v).replace("|", "\\|").replace("\n", " ")  # noqa: E731
+    def cell(v):
+        if isinstance(v, float) and res.get("dataset"):  # measurements: six significant digits, not 0.2796801029512694
+            return f"{v:.6g}"
+        return "" if v is None else str(v).replace("|", "\\|").replace("\n", " ")
     lines = ["| " + " | ".join(res["columns"]) + " |", "|" + "---|" * len(res["columns"])]
     lines += ["| " + " | ".join(cell(v) for v in r) + " |" for r in res["rows"][:limit]]
     return "\n".join(lines)
@@ -63,20 +80,27 @@ class _Answer(BaseModel):
 
 
 def answer(question: str, catalog, llm, settings: Settings | None = None, lang: str = "en",
-           on_step: Callable[[Step], None] | None = None, context: str = "", whatif=None) -> AgentResult:
+           on_step: Callable[[Step], None] | None = None, context: str = "", whatif=None,
+           edits=None) -> AgentResult:
     """`context`: the project's instructions and documents, given after the rules. A number the answer takes from them
     counts as grounded, as one from the question does. `whatif`: the what-if tools (sheetir.agent.whatif_tools),
-    whose results are cited like query results."""
+    whose results are cited like query results. `edits`: the tools to correct a dataset's values
+    (sheetir.agent.dataset_tools), offered only for a dataset."""
     s = settings or get_settings()
-    asked = f"{question}\n{context}" if context else question  # what the answer's numbers may come from, besides results
+    datasets = datasets_prompt(catalog.cards)
+    # what the answer's numbers may come from, besides results: the question, the project's documents, and what
+    # SheetIR itself says of a dataset (its row count, the share of zeros in a warning)
+    asked = "\n".join(x for x in (question, context, datasets) if x)
     t_start = time.perf_counter()
     lang = question_language(question, lang)
-    tools = Toolbox(catalog, s, whatif)
+    tools = Toolbox(catalog, s, whatif, edits)
     messages = [{"role": "system", "content": system_prompt(catalog.summary(), lang, s.agent.max_rows_to_llm, context,
-                                                            whatif.prompt() if whatif is not None else "")},
+                                                            "\n\n".join(x.prompt() for x in (whatif, edits)
+                                                                        if x is not None),
+                                                            datasets)},
                 {"role": "user", "content": f"Question: {question}"}]
     steps: list[Step] = []
-    corrected = False
+    sent_back: set[str] = set()  # kinds of problem already sent back to the model
     stopped = None
     final = None
     try:
@@ -92,9 +116,13 @@ def answer(question: str, catalog, llm, settings: Settings | None = None, lang: 
             if action.tool == "final_answer":
                 text = str(action.args.get("answer") or "").strip()
                 rids = [r for r in (action.args.get("result_ids") or []) if r in tools.results]
-                problem = _check(asked, text, rids, tools)
-                if problem and not corrected:
-                    corrected = True
+                # each kind of problem goes back to the model once: a fix of the numbers must not use up the
+                # chance to fix the grouping
+                problems = [(k, p) for k, p in (("numbers", _check(asked, text, rids, tools)),
+                                                ("per_group", _per_group(question, catalog, tools))) if p]
+                kind, problem = next(((k, p) for k, p in problems if k not in sent_back), (None, None))
+                if problem:
+                    sent_back.add(kind)
                     result = {"error": problem}
                     steps.append(Step(n=n, thought=action.thought, tool="final_answer", args=jsonable(action.args),
                                       result=result, seconds=round(time.perf_counter() - t0, 2)))
@@ -128,7 +156,9 @@ def answer(question: str, catalog, llm, settings: Settings | None = None, lang: 
         text = MODEL_FAILED[key] if stopped == "llm_error" else STOPPED[key].format(n=s.agent.max_steps)
         if last:
             text += LAST_RESULT.get(lang, LAST_RESULT["en"]) + "\n\n" + _table_md(last[0])
-        return _result(text, lang, last, None, catalog, steps, [], stopped or "max_steps", llm, tools, t_start)
+        # the model stopped, but a grouped result it ran can still be shown as a chart
+        return _result(text, lang, last, _auto_chart(catalog, list(tools.results.values()), tools), catalog, steps, [],
+                       stopped or "max_steps", llm, tools, t_start)
 
     text, rids, chart_id = final
     used = [tools.results[r] for r in rids] or list(tools.results.values())
@@ -143,6 +173,8 @@ def answer(question: str, catalog, llm, settings: Settings | None = None, lang: 
     if missing:
         text += "\n\n> " + UNVERIFIED_NOTE.get(lang, UNVERIFIED_NOTE["en"]) + ", ".join(missing)
     chart = tools.charts.get(str(chart_id)) if chart_id else None
+    if chart is None:
+        chart = _auto_chart(catalog, used + [r for r in tools.results.values() if r not in used], tools)
     return _result(text, lang, used, chart, catalog, steps, missing, None, llm, tools, t_start)
 
 
@@ -150,6 +182,61 @@ def _ungrounded(question: str, text: str, tools: Toolbox) -> list[str]:
     sources = [question] + [json.dumps(r["rows"], default=str) for r in tools.results.values()]
     extra = tuple(float(r["row_count"]) for r in tools.results.values())
     return ungrounded_numbers(text, sources, extra)
+
+
+def _methods(catalog, used: list[dict]) -> list[dict]:
+    """How each result over a dataset was computed, once for results computed from the same columns, rows and grouping
+    (a summary over a per-layer result reads the same as the per-layer result). A workbook's results get none."""
+    out, seen = [], set()
+    for r in used:
+        if not r.get("dataset"):
+            continue
+        m = method(catalog, r["sql"], r.get("tables", [])) if r.get("sql") else None
+        key = m and (tuple(sorted(c["name"] for c in m["columns"])), tuple(m["filters"]), tuple(m["group_by"]))
+        if m and key not in seen:
+            seen.add(key)
+            out.append(m)
+    return out
+
+
+def _grouped_by(catalog, res: dict) -> list[str]:
+    m = method(catalog, res["sql"], res.get("tables", [])) if res.get("sql") else None
+    return m["group_by"] if m else []
+
+
+def _per_group(question: str, catalog, tools: Toolbox) -> str | None:
+    """A question about a dataset that asks for a value per layer (or part), answered without any query grouped that
+    way: what to do instead. Read from the question alone, not the documents given with it."""
+    if not any(is_dataset_card(c) for c in catalog.cards):
+        return None
+    for col, rx in PER_GROUP.items():
+        said = rx.search(question)
+        # the groups themselves (two rows or more), not only a figure computed from them in a subquery
+        if said and not any(r.get("row_count", 0) > 1 and re.search(rf"\b{col}\b", g)
+                             for r in tools.results.values() for g in _grouped_by(catalog, r)):
+            return PER_GROUP_MISSING.format(col=col, said=said[0])
+    return None
+
+
+def _auto_chart(catalog, used: list[dict], tools: Toolbox) -> dict | None:
+    """A chart of the answer's grouped result over a dataset when the model made none: x the grouping (first) column,
+    y its numeric columns; a line over numbers (layers), bars over names. None when no result suits a chart."""
+    for res in used:
+        if not res.get("dataset"):  # only a dataset's answers get a chart the model did not make
+            continue
+        rows, cols = res.get("rows") or [], res.get("columns") or []
+        if len(rows) < AUTO_CHART_MIN_ROWS or len(cols) < 2 or not _grouped_by(catalog, res):
+            continue
+        ys = [c for i, c in enumerate(cols[1:], start=1)
+              if all(isinstance(r[i], (int, float)) and not isinstance(r[i], bool) for r in rows if r[i] is not None)
+              and any(r[i] is not None for r in rows)][:AUTO_CHART_MAX_Y]
+        if not ys:
+            continue
+        numeric_x = all(isinstance(r[0], (int, float)) for r in rows if r[0] is not None)
+        made = tools.make_chart(res["result_id"], "line" if numeric_x else "bar", cols[0], ys, "")
+        if "chart_id" in made:
+            return tools.charts[made["chart_id"]]
+    return None
 
 
 def _check(question: str, text: str, rids: list[str], tools: Toolbox) -> str | None:
@@ -167,6 +254,8 @@ def _result(text, lang, used, chart, catalog, steps, missing, stopped, llm, tool
     return AgentResult(
         answer=text, lang=lang,
         results=[{k: r[k] for k in ("result_id", "sql", "columns", "rows", "row_count", "truncated")} for r in used],
-        chart=chart, provenance=provenance(catalog, used), steps=steps, grounded=not missing, ungrounded=missing,
+        chart=chart, provenance=provenance(catalog, used),
+        method=_methods(catalog, used),
+        steps=steps, grounded=not missing, ungrounded=missing,
         stopped=stopped, model=getattr(llm, "model", None), searches=tools.searches, sql_runs=tools.sql_runs,
         seconds=round(time.perf_counter() - t_start, 2))

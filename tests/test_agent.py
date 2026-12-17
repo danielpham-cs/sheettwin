@@ -164,3 +164,257 @@ def test_or_without_parentheses_gets_a_hint(cat):
         assert not any("parentheses" in h for h in r.get("hints", []))
     finally:
         tb.close()
+
+
+# ---- measurement datasets: the model sees every column's definition and the rules for such data ------------------------
+
+def _measurements(tmp_path):
+    from sheetir import dataset, dictionary
+    src = tmp_path / "src" / "X4" / "part01"
+    src.mkdir(parents=True)
+    for layer in (1, 2, 3):
+        rows = [f"1,{0 if i == 0 else 0.2 + 0.01 * i + 0.001 * layer:g},{0 if i == 0 else 0.18 + 0.01 * i:g}"
+                for i in range(8)]
+        (src / f"L{layer:04d}.csv").write_text("\n".join(rows) + "\n")
+    res = dataset.import_folder(tmp_path / "data", src.parent)
+    folder = tmp_path / "data" / res["id"]
+    dictionary.apply(folder, [
+        {"index": 1, "label": "Part number", "unit": "N/A", "definition": "Same as scanning order", "page": 12},
+        {"index": 2, "label": "Melt pool length", "unit": "mm", "definition": "Major axis, threshold 80", "page": 12},
+        {"index": 3, "label": "Melt pool length", "unit": "mm", "definition": "Major axis, threshold 100", "page": 12}],
+        "spec.pdf")
+    from sheetir.catalog.store import CatalogHandle
+    return CatalogHandle.open(folder)
+
+
+def test_a_dataset_is_described_in_full_in_the_prompt(tmp_path):
+    from sheetir.agent.prompts import datasets_prompt
+    h = _measurements(tmp_path)
+    text = datasets_prompt(h.cards)
+    assert "c02_melt_pool_length_t80 [mm]: Melt pool length: Major axis, threshold 80" in text
+    assert "c03_melt_pool_length_t100" in text and "0 means nothing was measured" in text  # the warning
+    assert "never add, average or otherwise combine them" in text and "GROUP BY" in text
+    assert datasets_prompt([]) == ""
+
+
+def test_the_agent_gets_the_dataset_rules_and_a_title_finds_the_table(tmp_path):
+    h = _measurements(tmp_path)
+    class Recording(ScriptedAgent):
+        def chat_json(self, messages, schema, **kw):
+            self.system = messages[0]["content"]
+            return super().chat_json(messages, schema, **kw)
+
+    llm = Recording(
+        {"thought": "", "tool": "describe_table", "args": {"card_id": h.cards[0].title}},
+        {"thought": "", "tool": "run_sql", "args": {"sql": "SELECT layer, AVG(c02_melt_pool_length_t80) FILTER "
+         "(WHERE c02_melt_pool_length_t80 > 0) AS avg_len FROM measurements GROUP BY layer ORDER BY layer"}},
+        {"thought": "", "tool": "final_answer", "args": {"answer": "第 1 到 3 層。", "result_ids": ["r1"]}})
+    r = answer("每層平均熔池長度是多少？", h, llm, lang="zh")
+    assert "Measurement datasets" in llm.system
+    assert "error" not in r.steps[0].result  # "part01" is the dataset's title, not its card id
+    m = r.method[0]
+    assert [c["name"] for c in m["columns"]][:2] == ["layer", "c02_melt_pool_length_t80"]
+    col = m["columns"][1]
+    assert (col["label"], col["unit"], col["definition"]) == ("Melt pool length", "mm", "Major axis, threshold 80")
+    assert m["filters"] == ["c02_melt_pool_length_t80 > 0"] and m["group_by"] == ["layer"]
+
+
+def test_method_reads_where_filter_and_grouping(cat):
+    from sheetir.agent.method import method
+    m = method(cat, "SELECT period, SUM(doanh_thu) AS s FROM v_fam_dt WHERE period IN ('T1', 'T2') AND doanh_thu > 0 "
+                    "GROUP BY period HAVING SUM(doanh_thu) > 10", ["v_fam_dt"])
+    assert m["filters"] == ["period IN ('T1', 'T2')", "doanh_thu > 0", "SUM(doanh_thu) > 10"]
+    assert m["group_by"] == ["period"] and m["measures"] == ["SUM(doanh_thu) AS s"]
+    assert method(cat, "not sql at all ((", []) is None
+
+
+def test_a_per_layer_question_answered_with_one_figure_goes_back_once_and_the_layers_are_charted(tmp_path):
+    h = _measurements(tmp_path)
+    overall = "SELECT ROUND(AVG(c02_melt_pool_length_t80), 4) AS v FROM measurements WHERE c02_melt_pool_length_t80 > 0"
+    per_layer = ("SELECT layer, ROUND(AVG(c02_melt_pool_length_t80), 4) AS avg_len FROM measurements "
+                 "WHERE c02_melt_pool_length_t80 > 0 GROUP BY layer ORDER BY layer")
+    con = h.connect()
+    v = con.execute(overall).fetchone()[0]
+    con.close()
+    llm = ScriptedAgent(
+        {"thought": "", "tool": "run_sql", "args": {"sql": overall}},
+        {"thought": "", "tool": "final_answer", "args": {"answer": f"平均 {v} mm。", "result_ids": ["r1"]}},
+        {"thought": "", "tool": "run_sql", "args": {"sql": per_layer}},
+        {"thought": "", "tool": "final_answer", "args": {"answer": f"整體平均 {v} mm。", "result_ids": ["r1", "r2"]}})
+    r = answer("每層平均熔池長度是多少？", h, llm, lang="zh")
+    sent_back = r.steps[1].result["error"]
+    assert "GROUP BY layer" in sent_back and "每層" in sent_back
+    assert r.stopped is None and r.grounded
+    assert r.chart and r.chart["type"] == "line" and r.chart["x"] == "layer" and r.chart["y"] == ["avg_len"]
+    assert [d["layer"] for d in r.chart["data"]] == [1, 2, 3]
+
+
+def test_a_question_over_all_layers_is_not_sent_back(tmp_path):
+    h = _measurements(tmp_path)
+    sql = "SELECT ROUND(AVG(c02_melt_pool_length_t80), 4) AS v FROM measurements WHERE c02_melt_pool_length_t80 > 0"
+    con = h.connect()
+    v = con.execute(sql).fetchone()[0]
+    con.close()
+    llm = ScriptedAgent({"thought": "", "tool": "run_sql", "args": {"sql": sql}},
+                        {"thought": "", "tool": "final_answer", "args": {"answer": f"平均 {v} mm。", "result_ids": ["r1"]}})
+    r = answer("平均熔池長度是多少？", h, llm, lang="zh")
+    assert [s.tool for s in r.steps] == ["run_sql", "final_answer"] and r.chart is None
+
+
+def test_a_fix_of_the_numbers_does_not_use_up_the_send_back_for_the_grouping(tmp_path):
+    """As qwen3 did: an unchecked number first (sent back), then the same one figure over every layer (sent back for
+    the grouping, which is a problem of its own), then the per-layer query."""
+    h = _measurements(tmp_path)
+    overall = "SELECT ROUND(AVG(c02_melt_pool_length_t80), 4) AS v FROM measurements WHERE c02_melt_pool_length_t80 > 0"
+    per_layer = ("SELECT layer, ROUND(AVG(c02_melt_pool_length_t80), 4) AS avg_len FROM measurements "
+                 "WHERE c02_melt_pool_length_t80 > 0 GROUP BY layer ORDER BY layer")
+    con = h.connect()
+    v = con.execute(overall).fetchone()[0]
+    con.close()
+    llm = ScriptedAgent(
+        {"thought": "", "tool": "run_sql", "args": {"sql": overall}},
+        {"thought": "", "tool": "final_answer", "args": {"answer": f"平均 {v} mm，共 98765 列。", "result_ids": ["r1"]}},
+        {"thought": "", "tool": "final_answer", "args": {"answer": f"平均 {v} mm，共 {h.cards[0].row_count} 列。",
+                                                          "result_ids": ["r1"]}},
+        {"thought": "", "tool": "run_sql", "args": {"sql": per_layer}},
+        {"thought": "", "tool": "final_answer", "args": {"answer": f"整體平均 {v} mm。", "result_ids": ["r1", "r2"]}})
+    r = answer("每層平均熔池長度是多少？", h, llm, lang="zh")
+    errors = [s.result.get("error", "") for s in r.steps if s.tool == "final_answer"]
+    assert "98765" in errors[0] and "GROUP BY layer" in errors[1] and errors[2] == ""
+    assert r.chart and r.chart["x"] == "layer" and r.grounded  # the dataset's row count is SheetIR's, so it is checked
+    assert [m["group_by"] for m in r.method] == [[], ["layer"]]  # computed two ways: both said
+
+
+def test_a_summary_over_a_per_layer_result_reads_as_it_and_is_said_once(tmp_path):
+    from sheetir.agent.loop import _methods
+    h = _measurements(tmp_path)
+    inner = ("SELECT layer, AVG(c02_melt_pool_length_t80) AS a FROM measurements WHERE c02_melt_pool_length_t80 > 0 "
+             "GROUP BY layer")
+    used = [{"sql": f"SELECT AVG(a) FROM ({inner}) t", "tables": ["measurements"], "dataset": True},
+            {"sql": inner + " ORDER BY layer", "tables": ["measurements"], "dataset": True}]
+    assert len(_methods(h, used)) == 1
+
+
+def test_when_the_model_stops_a_grouped_result_is_still_charted(tmp_path):
+    h = _measurements(tmp_path)
+    per_layer = ("SELECT layer, AVG(c02_melt_pool_length_t80) AS avg_len FROM measurements "
+                 "WHERE c02_melt_pool_length_t80 > 0 GROUP BY layer ORDER BY layer")
+    r = answer("每層平均熔池長度是多少？", h, ScriptedAgent({"thought": "", "tool": "run_sql", "args": {"sql": per_layer}}),
+               lang="zh")  # the next call raises LLMError: the model server stopped answering
+    assert r.stopped == "llm_error" and r.chart and r.chart["x"] == "layer"
+    first = r.answer.split("| 1 | ")[1].split(" |")[0]
+    assert first.startswith("0.2") and len(first) <= 8  # six significant digits, not 0.27968010295126940
+
+
+def test_a_chart_of_a_dataset_names_its_lowest_and_highest_point(tmp_path):
+    h = _measurements(tmp_path)
+    tb = Toolbox(h)
+    try:
+        tb.run_sql("SELECT layer, AVG(c02_melt_pool_length_t80) AS a FROM measurements GROUP BY layer ORDER BY layer")
+        c = tb.charts[tb.make_chart("r1", "line", "layer", "a", "")["chart_id"]]
+        ys = [d["a"] for d in c["data"]]
+        assert c["dataset"] and c["extremes"]["low"]["y"] == min(ys) and c["extremes"]["high"]["y"] == max(ys)
+        assert c["extremes"]["high"]["x"] == c["data"][ys.index(max(ys))]["layer"]
+    finally:
+        tb.close()
+
+
+def test_a_workbook_answer_is_as_it_was_before_datasets(cat):
+    """What datasets get (a chart the model did not make, how it was computed, extremes, more rows, a table found by
+    its title) must not change the answers about workbooks."""
+    tb = Toolbox(cat, Settings(agent={"max_rows_return": 5}))
+    try:
+        tb.run_sql("SELECT period, SUM(doanh_thu) AS dt FROM v_fam_dt GROUP BY period ORDER BY period")
+        assert len(tb.results["r1"]["rows"]) == 5 and tb.results["r1"]["dataset"] is False  # the setting, not 1000
+        c = tb.charts[tb.make_chart("r1", "line", "period", "dt", "")["chart_id"]]
+        assert "extremes" not in c and "dataset" not in c
+        assert "error" in tb.describe_table(cat.cards[0].title)  # a title finds only a dataset's card
+    finally:
+        tb.close()
+    sql = "SELECT period, SUM(doanh_thu) AS dt FROM v_fam_dt GROUP BY period ORDER BY period"
+    r = answer("Doanh thu theo tháng?", cat, ScriptedAgent(
+        {"thought": "", "tool": "run_sql", "args": {"sql": sql}},
+        {"thought": "", "tool": "final_answer", "args": {"answer": "Xem bảng.", "result_ids": ["r1"]}}))
+    assert r.chart is None and r.method == []
+
+
+# ---- sources of an answer about a dataset: the rows the query read ---------------------------------------------------
+
+@pytest.mark.parametrize("where, scope", [
+    ("c02 > 0", {"filters": ["c02:gt:0"], "complete": True}),
+    ("layer BETWEEN 1 AND 50 AND part = 1 AND c02 > 0", {"layer_min": 1, "layer_max": 50, "part": 1}),
+    ("layer IN (7, 9) AND 0 < c03", {"layers": [7, 9], "filters": ["c03:gt:0"]}),
+    ("layer > 6.5 AND layer < 10 AND c02 >= -0.5", {"layer_min": 7, "layer_max": 9, "filters": ["c02:ge:-0.5"]}),
+    ("source_file = 'part01/L0001.csv'", {"file": "part01/L0001.csv", "complete": True}),
+    ("layer = 7 OR c02 > 1", {"layers": None, "filters": [], "complete": False}),  # an OR: nothing claimed
+    ("layer = 7 AND c02 > c03", {"layers": [7], "filters": [], "complete": False}),  # two columns: left out
+])
+def test_dataset_scope_reads_the_rows_a_query_kept(where, scope):
+    from sheetir.agent.provenance import dataset_scope
+    got = dataset_scope(f"SELECT AVG(c02) FROM measurements WHERE {where}", {"c02", "c03"})
+    assert {k: got[k] for k in scope} == scope
+
+
+def test_the_filter_of_an_aggregate_counts_and_having_does_not():
+    from sheetir.agent.provenance import dataset_scope
+    got = dataset_scope("SELECT layer, AVG(c02) FILTER (WHERE c02 > 0) FROM measurements GROUP BY layer "
+                        "HAVING AVG(c02) > 1", {"c02"})
+    assert got["filters"] == ["c02:gt:0"] and got["complete"]
+
+
+def test_an_answer_about_a_dataset_cites_the_rows_it_read(tmp_path):
+    h = _measurements(tmp_path)
+    sql = ("SELECT AVG(c02_melt_pool_length_t80) AS a FROM measurements WHERE layer = 2 "
+           "AND c02_melt_pool_length_t80 > 0")
+    con = h.connect()
+    v = con.execute(sql).fetchone()[0]
+    con.close()
+    r = answer("第 2 層平均熔池長度？", h, ScriptedAgent(
+        {"thought": "", "tool": "run_sql", "args": {"sql": sql}},
+        {"thought": "", "tool": "final_answer", "args": {"answer": f"{v:.4f} mm", "result_ids": ["r1"]}}), lang="zh")
+    (src,) = r.provenance
+    assert src["dataset"]["layers"] == [2] and src["dataset"]["filters"] == ["c02_melt_pool_length_t80:gt:0"]
+    assert src["range"] == "layer 2 · c02_melt_pool_length_t80 > 0" and src["card_id"] == "dataset"
+
+
+def test_a_summary_of_the_layers_is_not_the_per_layer_answer(tmp_path):
+    """qwen3 once answered "per layer" with AVG over a grouped subquery: one row, no layer to chart. It goes back."""
+    h = _measurements(tmp_path)
+    summary = ("WITH l AS (SELECT layer, AVG(c02_melt_pool_length_t80) AS a FROM measurements "
+               "WHERE c02_melt_pool_length_t80 > 0 GROUP BY layer) SELECT ROUND(AVG(a), 4) AS v FROM l")
+    per_layer = ("SELECT layer, AVG(c02_melt_pool_length_t80) AS a FROM measurements WHERE c02_melt_pool_length_t80 > 0 "
+                 "GROUP BY layer ORDER BY layer")
+    con = h.connect()
+    v = con.execute(summary).fetchone()[0]
+    con.close()
+    r = answer("每層平均熔池長度是多少？", h, ScriptedAgent(
+        {"thought": "", "tool": "run_sql", "args": {"sql": summary}},
+        {"thought": "", "tool": "final_answer", "args": {"answer": f"平均 {v} mm", "result_ids": ["r1"]}},
+        {"thought": "", "tool": "run_sql", "args": {"sql": per_layer}},
+        {"thought": "", "tool": "final_answer", "args": {"answer": f"平均 {v} mm", "result_ids": ["r1", "r2"]}}),
+        lang="zh")
+    assert "returns every layer" in r.steps[1].result["error"] and r.chart and r.chart["x"] == "layer"
+
+
+def test_the_prompt_names_the_table_to_query_and_hides_ids(tmp_path):
+    from sheetir.agent.prompts import datasets_prompt
+    text = datasets_prompt(_measurements(tmp_path).cards)
+    assert "Query a dataset by its table name (measurements), never by its title" in text
+    assert "Never write the ids of results or charts" in text
+
+
+def test_a_dataset_whose_folder_has_no_number_answers_with_its_source(tmp_path):
+    from sheetir import dataset
+    src = tmp_path / "src" / "sensors"
+    src.mkdir(parents=True)
+    for name in ("sensor_A", "sensor_B", "sensor_C"):
+        (src / f"{name}.csv").write_text("time,flow\n" + "".join(f"{i},{i % 3}\n" for i in range(20)))
+    from sheetir.catalog.store import CatalogHandle
+    h = CatalogHandle.open(tmp_path / "data" / dataset.import_folder(tmp_path / "data", src)["id"])
+    flow = [c.name for c in h.cards[0].columns if "flow" in c.name][0]
+    sql = f"SELECT source_file, SUM({flow}) AS s FROM measurements GROUP BY source_file ORDER BY source_file"
+    r = answer("每個檔案的流量總和？", h, ScriptedAgent(
+        {"thought": "", "tool": "run_sql", "args": {"sql": sql}},
+        {"thought": "", "tool": "final_answer", "args": {"answer": "三個檔案都是 19。", "result_ids": ["r1"]}}), lang="zh")
+    assert r.stopped is None and r.provenance and r.provenance[0]["dataset"]["part"] is None
+    assert r.chart and r.chart["type"] == "bar"

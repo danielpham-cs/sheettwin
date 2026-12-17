@@ -17,9 +17,13 @@ import { Sidebar, type View } from "@/components/Sidebar";
 import { KnowledgePanel } from "@/components/KnowledgePanel";
 import { ProjectSwitcher, type ProjectControls } from "@/components/ProjectMenu";
 import { UploadDialog } from "@/components/UploadDialog";
-import { api, DEFAULT_PROJECT, type AgentStep, type ChatThread, type IngestResult, type LlmStatus, type Project, type ProjectKnowledge, type Summary, type Workbook } from "@/lib/api";
+import type { BrowseRequest } from "@/components/DatasetBrowser";
+import { datasetCell } from "@/lib/datasetScope";
+import { DatasetAnalysis } from "@/components/DatasetAnalysis";
+import { DatasetView, NotApplicable } from "@/components/DatasetView";
+import { api, DEFAULT_PROJECT, type AgentStep, type ChatThread, type DatasetSource, type DatasetSummary, type IngestResult, type LlmStatus, type Project, type ProjectKnowledge, type Summary, type Workbook } from "@/lib/api";
 import { I18nProvider, useI18n } from "@/lib/i18n";
-import { ChevronRight, FileSpreadsheet } from "lucide-react";
+import { ChevronRight, Database, FileSpreadsheet } from "lucide-react";
 
 // Where this browser kept chats (by project: "project:<id>") before conversations moved to the server (chats.py):
 // each project's is brought over once, then removed.
@@ -91,6 +95,7 @@ function Shell() {
   const [projectId, setProjectId] = useState<string>(loadProject);
   const [chosenId, setChosenId] = useState<string | null>(null);
   const [loaded, setLoaded] = useState<Summary | null>(null);
+  const [datasetLoaded, setDatasetLoaded] = useState<DatasetSummary | null>(null);
   // The project's conversation on screen (kept on the server: its latest one), and the project whose answer is on its
   // way (one question at a time; the other projects' chats only wait).
   const [conv, setConv] = useState<{ pid: string; id: string | null; messages: Message[] } | null>(null);
@@ -200,6 +205,12 @@ function Shell() {
   // After an upload, say whether it was a file seen before or a new version of a known one. `made`: how this version
   // was made from the previous one by an edit in SheetTwin (given its version number); it also offers the download.
   async function uploaded(res: IngestResult, made?: (version: number) => string) {
+    if (res.kind === "dataset") {
+      await refresh(res.id);
+      setNotice({ text: res.duplicate ? t.upload.dataset.duplicate(res.name)
+        : t.upload.dataset.done(res.name, res.stats?.rows ?? 0, res.stats?.files ?? 0) });
+      return;
+    }
     const list = await refresh(res.id);
     const w = list.find((x) => x.id === res.id);
     const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString(t.locale, { dateStyle: "medium", timeStyle: "short" }) : "?");
@@ -311,6 +322,13 @@ function Shell() {
     if (wid && wid !== activeId) selectWorkbook(wid);
     setSheetFocus(cell); setView("sheets");
   };
+  // the rows of a dataset an answer read: its data browser, with the same files and filters
+  const [browse, setBrowse] = useState<BrowseRequest | null>(null);
+  const openRows = (wid: string, source: DatasetSource) => {
+    if (wid !== activeId) selectWorkbook(wid);
+    setBrowse({ scope: source, complete: source.complete, n: Date.now() });
+    setView("sheets");
+  };
   const traceCell = (cell: string, wid?: string) => {
     if (wid && wid !== activeId) selectWorkbook(wid);
     setGraphFocus(cell); setView("graph");
@@ -318,12 +336,22 @@ function Shell() {
   // Summary of the active workbook; a stale one (other id) counts as not loaded yet.
   const summary = loaded && loaded.id === activeId ? loaded : null;
   const [reloads, setReloads] = useState(0); // bumped after a re-parse, to fetch the new summary
+  // A dataset has no workbook structure: its summary is its parts and columns (sheetir/dataset.py).
+  const isDataset = activeWorkbook?.kind === "dataset";
   useEffect(() => {
     if (!activeId) return;
     let live = true;
-    api.summary(activeId).then((s) => live && setLoaded(s)).catch(() => {});
+    if (isDataset) api.datasetSummary(activeId).then((s) => live && setDatasetLoaded(s)).catch(() => {});
+    else api.summary(activeId).then((s) => live && setLoaded(s)).catch(() => {});
     return () => { live = false; };
-  }, [activeId, reloads]);
+  }, [activeId, isDataset, reloads]);
+  const dataset = datasetLoaded && datasetLoaded.id === activeId ? datasetLoaded : null;
+  // What the chat needs to know about the file in view, for a dataset too.
+  const chatSummary: Summary | null = !isDataset ? summary : dataset ? {
+    id: dataset.id, name: dataset.name, sheets: dataset.parts.map((p) => p.folder ?? dataset.name),
+    counts: { cells: 0, formulas: 0, groups: 0, tables: 1, params: 0, outputs: 0 }, checks: [], issues_by_kind: [],
+    status: "dataset",
+  } : null;
 
   async function send(text: string) {
     if (!activeId || !project || pendingIn || !conv || conv.pid !== project.id) return;
@@ -388,12 +416,13 @@ function Shell() {
         onRemove={remove}
         onNewData={() => setUploadOpen(true)}
         onToggleExports={() => setPanel((p) => (p === "exports" ? null : "exports"))}
+        datasetActive={isDataset}
       />
 
       <ExportsPanel
         open={panel === "exports"}
         workbookId={activeId}
-        workbookName={summary?.name}
+        workbookName={summary?.name ?? dataset?.name}
         workbook={workbooks.find((w) => w.id === activeId)}
         versions={inProject.filter((w) => w.name.toLowerCase() === activeWorkbook?.name.toLowerCase())}
         onOpenCell={(cell) => { setPanel(null); setSheetFocus(cell); setView("sheets"); }}
@@ -436,7 +465,27 @@ function Shell() {
             projectControls={projectControls}
           />
         )}
-        {activeWorkbook?.status === "failed" ? (
+        {isDataset && view !== "chat" && view !== "twin" ? (
+          view === "issues" || view === "charts" || view === "graph" ? (
+            <DatasetAnalysis key={activeId ?? "none"} workbookId={activeId!} info={dataset}
+              onOpenRows={(source) => activeId && openRows(activeId, source)} />
+          ) : view === "sheets" ? (
+            <DatasetView
+              key={`${activeId ?? "none"}|${browse?.n ?? 0}`}
+              request={browse}
+              editable={!!activeId && latestFiles.some((w) => w.id === activeId)}
+              onOpenRecord={(ref) => { setTwinRef(ref); setView("twin"); }}
+              workbookId={activeId}
+              info={dataset}
+              projectId={project?.id ?? null}
+              docs={knowledgeData?.docs ?? []}
+              onChanged={setDatasetLoaded}
+              onOpenKnowledge={() => setKnowledgeOpen(true)}
+            />
+          ) : (
+            <NotApplicable onOverview={() => setView("sheets")} onChat={() => setView("chat")} />
+          )
+        ) : activeWorkbook?.status === "failed" ? (
           <FailureView
             key={activeWorkbook.id}
             workbook={activeWorkbook}
@@ -493,13 +542,19 @@ function Shell() {
             versions={inProject.filter((w) => w.name.toLowerCase() === activeWorkbook?.name.toLowerCase())}
             openRef={twinRef}
             onOpened={() => setTwinRef(null)}
-            onOpenCell={(cell) => { setSheetFocus(cell); setView("sheets"); }}
+            datasetOnly={isDataset}
+            onOpenCell={(cell) => {
+              const d = isDataset ? datasetCell(cell) : null;
+              if (d && activeId) openRows(activeId, { file: d.file, complete: true });  // a dataset value: its file's rows
+              else { setSheetFocus(cell); setView("sheets"); }
+            }}
             onNewVersion={async (id) => { await refresh(id); setNotice(null); }}
             onHistoryChanged={() => setHistoryTick((n) => n + 1)}
           />
         ) : (
           <Chat
-            summary={summary}
+            summary={chatSummary}
+            suggestions={isDataset ? t.dataset.suggestions : undefined}
             messages={messages}
             pending={answeringHere}
             busy={!!pendingIn || !conv || conv.pid !== pid}
@@ -510,6 +565,7 @@ function Shell() {
             onNewData={() => setUploadOpen(true)}
             onShowGraph={traceCell}
             onOpenSource={openCell}
+            onOpenRows={openRows}
             knowledge={project ? knowledge : undefined}
             context={project ? {
               project, files: latestFiles,
@@ -556,7 +612,9 @@ function ContextBar({ className, workbooks, active, onSelect, projectControls }:
       <ChevronRight className="size-4 shrink-0 text-zinc-600" />
       {active ? (
         <label className="flex min-w-0 flex-1 items-center gap-1.5 rounded-md px-1.5 py-1 hover:bg-white/[0.06]">
-          <FileSpreadsheet className="size-4 shrink-0 text-emerald-300" />
+          {active.kind === "dataset"
+            ? <Database className="size-4 shrink-0 text-cyan-300" />
+            : <FileSpreadsheet className="size-4 shrink-0 text-emerald-300" />}
           <select
             value={active.id}
             onChange={(e) => onSelect(e.target.value)}

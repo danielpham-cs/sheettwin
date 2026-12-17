@@ -188,13 +188,25 @@ def catalog(data: Path) -> list[dict]:
         rec = read(folder) if (folder / MANIFEST).exists() or db.exists() else None
         if rec is None:
             continue
+        if rec.get("kind") == "dataset":  # sheetir.dataset: a DuckDB table and a catalog, no ir.db
+            entries.append({
+                "id": folder.name, "name": rec["name"], "aliases": rec.get("aliases", []), "sha256": rec["sha256"],
+                "size": rec.get("size"), "file_modified": rec.get("file_modified"),
+                "first_uploaded": rec.get("first_uploaded"), "last_uploaded": rec.get("last_uploaded"),
+                "uploads": rec.get("uploads", 1), "built_at": rec.get("last_uploaded"), "sheetir_version": None,
+                "ir_schema": None, "table_scorer": "hand", "high_issues": 0,
+                "status": "dataset" if (folder / "data.duckdb").exists() else "failed", "error": failure(folder),
+                "kind": "dataset", "files": rec.get("files"), "rows": rec.get("rows"), "columns": rec.get("columns"),
+                "_seq": rec.get("seq", 0), "_last_seq": rec.get("last_seq", 0),
+            })
+            continue
         if not db.exists():  # an upload that could not be parsed
             entries.append({
                 "id": folder.name, "name": rec["name"], "aliases": rec.get("aliases", []), "sha256": rec["sha256"],
                 "size": rec.get("size"), "file_modified": rec.get("file_modified"),
                 "first_uploaded": rec.get("first_uploaded"), "last_uploaded": rec.get("last_uploaded"),
                 "uploads": rec.get("uploads", 1), "built_at": None, "sheetir_version": None, "ir_schema": None,
-                "table_scorer": "hand", "high_issues": 0, "status": "failed", "error": failure(folder),
+                "table_scorer": "hand", "high_issues": 0, "status": "failed", "error": failure(folder), "kind": "workbook",
                 "_seq": rec.get("seq", 0), "_last_seq": rec.get("last_seq", 0),
             })
             continue
@@ -209,7 +221,7 @@ def catalog(data: Path) -> list[dict]:
             "uploads": rec.get("uploads", 1), "built_at": meta.get("built_at"),
             "sheetir_version": meta.get("sheetir_version"), "ir_schema": meta.get("ir_schema"),
             "table_scorer": meta.get("table_scorer", "hand"), "high_issues": high,
-            "status": meta.get("parse_status", "unverified"), "error": failure(folder),
+            "status": meta.get("parse_status", "unverified"), "error": failure(folder), "kind": "workbook",
             "_seq": rec.get("seq", 0), "_last_seq": rec.get("last_seq", 0),
         })
     by_name: dict[str, list[dict]] = {}

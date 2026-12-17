@@ -135,7 +135,8 @@ a read-only DuckDB connection without external access, with a timeout. Tool resu
 column when a filter finds nothing, the right column names after an unknown one, units that differ, a join that
 multiplies rows, OR mixed with AND without parentheses. Before an answer is returned, every number in it must appear in
 a query result; otherwise it goes back to the model once, and then carries a note. The answer lists its
-**sources** (sheets and ranges, only the months a query selected for a family) and, when asked, a **chart**. In the
+**sources** (sheets and ranges, only the months a query selected for a family) and, when asked, a **chart** (for a
+dataset, also one of a grouped result the model did not chart; see [datasets](datasets.md)). In the
 chat UI the steps appear as they happen (`POST /api/workbooks/{id}/chat/stream`, server-sent events).
 
 `GET /api/workbooks/{id}/catalog` returns the catalog; `POST …/catalog/rebuild` builds it again.
@@ -173,6 +174,11 @@ VND", "GM means gross margin") and documents they add (`.md`, `.txt`, `.docx`, `
 the model with every question in the project. Short documents go in whole; when they are too long together, the
 passages most relevant to the question (BM25 over ~1,200-character chunks) are given instead, within a fixed budget.
 Figures still come from the workbooks' data. See `sheetir/web/knowledge.py`.
+
+Documents: PDF text is read with PDFium (`pypdfium2`; pypdf split kerned words such as "T able 5"), long documents are
+cut page by page, and the passages given to the model carry their page, so answers cite it (Spec.pdf p.12) and the chat
+links each page (`GET /api/projects/{pid}/docs/{doc}/file#page=N`). A question in another language than the documents
+(Chinese about an English PDF) is first given its key terms in the documents' language by the model, for the search.
 
 **Terms learned from chat**: the project chat notices terms the user defines in a question (*GM means gross margin*,
 *GM là gross margin*, *GM 是指毛利率*; `sheetir/web/memory.py`) and offers to remember them (`memory` in the reply, a

@@ -26,9 +26,11 @@ from sqlglot import exp
 
 from ..clean.units import MONEY_FACTOR
 from ..config import Settings, get_settings
+from ..dataset import is_dataset_card
 from .sql_guard import SQLRejected, check_sql, run_sql
 
 CHART_TYPES = ("bar", "line", "pie", "scatter")
+DATASET_MAX_ROWS = 1000  # a result over a dataset keeps this many rows: one per layer of a 250-layer part, and more
 
 
 def jsonable(v):
@@ -47,15 +49,29 @@ def jsonable(v):
     return v
 
 
+def _extremes(data: list[dict], x: str, y: str) -> dict | None:
+    """The lowest and the highest point of a one-series chart, read by SheetIR, shown under it (so a "per layer"
+    answer says which layers stand out even when the model's text does not)."""
+    pts = [d for d in data if isinstance(d.get(y), (int, float)) and not isinstance(d.get(y), bool)]
+    if len(pts) < 2:
+        return None
+    low, high = min(pts, key=lambda d: d[y]), max(pts, key=lambda d: d[y])
+    return {"low": {"x": low[x], "y": low[y]}, "high": {"x": high[x], "y": high[y]}}
+
+
 class Toolbox:
-    def __init__(self, catalog, settings: Settings | None = None, whatif=None):
+    def __init__(self, catalog, settings: Settings | None = None, whatif=None, edits=None):
         self.cat = catalog
         self.whatif = whatif  # WhatIfTools, or None: the what-if tools are not offered
+        self.edits = edits    # DatasetTools (dataset_tools.py), or None: a dataset's values cannot be corrected here
         self.s = settings or get_settings()
         self._con = None
         self.results: dict[str, dict] = {}
         self.charts: dict[str, dict] = {}
         self.searches: list[list[str]] = []   # card ids each search_catalog call returned (for recall@k)
+        # the tables of measurement datasets (sheetir.dataset): what only they get (more rows kept, extremes, the
+        # data browser) is decided by whether a result reads one; a workbook's results are as they always were
+        self.dataset_tables = {c.sql_name for c in catalog.cards if is_dataset_card(c)}
         self.sql_runs: list[dict] = []        # every run_sql: {sql, ok, error}
 
     @property
@@ -81,6 +97,8 @@ class Toolbox:
                 return self.make_chart(**{k: args.get(k) for k in ("result_id", "type", "x", "y", "title")})
             if tool in ("model_cells", "what_if", "sensitivity", "goal_seek", "propose_correction"):
                 return self._whatif(tool, args)
+            if tool in ("find_values", "propose_value_change"):
+                return self._edits(tool, args)
             return {"error": f"unknown tool {tool!r}"}
         except Exception as e:  # noqa: BLE001 - the model gets the error, the loop goes on
             return {"error": f"{type(e).__name__}: {e}"[:400]}
@@ -93,6 +111,15 @@ class Toolbox:
             return res
         self.results[res["result_id"]] = jsonable(res)
         return jsonable({k: v for k, v in res.items() if k not in ("sql", "tables")})
+
+    def _edits(self, tool: str, args: dict) -> dict:
+        if self.edits is None:
+            return {"error": f"{tool} is not available here: no dataset of this question can be corrected"}
+        res = self.edits.dispatch(tool, args)
+        if "result_id" not in res:
+            return res
+        self.results[res["result_id"]] = jsonable(res)
+        return jsonable({k: v for k, v in res.items() if k not in ("sql", "tables", "dataset")})
 
     # ---- search_catalog / describe_table -----------------------------------------------------------------------------
 
@@ -108,8 +135,15 @@ class Toolbox:
                             "row_count": c.row_count, "score": score,
                             **({"low_confidence": True} if c.low_confidence else {})} for c, score in hits]}
 
+    def _by_title(self, key: str):
+        """A dataset's card named by its title, as the summary shows it ("part01", or "[file] title" in a project)."""
+        k = key.strip().lower()
+        hits = [c for c in self.cat.cards if is_dataset_card(c)
+                and (c.title.lower() == k or c.title.lower().endswith("] " + k))]
+        return hits[0] if len(hits) == 1 else None
+
     def describe_table(self, card_id: str) -> dict:
-        c = self.cat.card(card_id)
+        c = self.cat.card(card_id) or self._by_title(card_id)
         if c is None:
             return {"error": f"no table {card_id!r}", "hint": "use a card_id or sql_name returned by search_catalog",
                     "known": sorted(x.card_id for x in self.cat.cards)[:40]}
@@ -144,7 +178,9 @@ class Toolbox:
             self.sql_runs.append({"sql": sql, "ok": False, "error": str(e)})
             return {"error": str(e), "hint": "tables you can query: " + ", ".join(sorted(self.cat.sql_names)[:30])}
         try:
-            res = run_sql(self.con, sql, self.s.agent.sql_timeout_s, self.s.agent.max_rows_return)
+            on_dataset = bool(self.dataset_tables & set(used))
+            limit = max(self.s.agent.max_rows_return, DATASET_MAX_ROWS) if on_dataset else self.s.agent.max_rows_return
+            res = run_sql(self.con, sql, self.s.agent.sql_timeout_s, limit)
         except TimeoutError as e:
             self.sql_runs.append({"sql": sql, "ok": False, "error": str(e)})
             return {"error": str(e), "hint": "aggregate in SQL, filter earlier, or check the join condition"}
@@ -157,7 +193,7 @@ class Toolbox:
                 out["columns"] = self._columns_of(used)
             return out
         rid = f"r{len(self.results) + 1}"
-        res = {"result_id": rid, "sql": sql, "tables": used, **jsonable(res)}
+        res = {"result_id": rid, "sql": sql, "tables": used, "dataset": on_dataset, **jsonable(res)}
         self.results[rid] = res
         self.sql_runs.append({"sql": sql, "ok": True, "error": None})
         shown = res["rows"][: self.s.agent.max_rows_to_llm]
@@ -244,5 +280,7 @@ class Toolbox:
         cid = f"c{len(self.charts) + 1}"
         data = [{x: r[idx[x]], **{c: r[idx[c]] for c in ys}} for r in res["rows"]]
         self.charts[cid] = {"chart_id": cid, "result_id": res["result_id"], "type": kind, "x": x, "y": ys,
-                            "title": str(title or ""), "data": data, "truncated": res["truncated"]}
+                            "title": str(title or ""), "data": data, "truncated": res["truncated"],
+                            **({"dataset": True, "extremes": _extremes(data, x, ys[0]) if len(ys) == 1 and kind != "pie"
+                                else None} if res.get("dataset") else {})}
         return {"chart_id": cid, "points": len(data)}

@@ -1,4 +1,4 @@
-"""Command line: sheetir sample | build | trace | sql | twin | serve | mcp."""
+"""Command line: sheetir sample | build | trace | sql | twin | dataset | serve | mcp."""
 
 from __future__ import annotations
 
@@ -133,6 +133,27 @@ def _cmd_mcp(args) -> int:
     return 0
 
 
+def _cmd_dataset(args) -> int:
+    from . import dataset
+
+    data = Path(args.data)
+    data.mkdir(parents=True, exist_ok=True)
+    try:
+        res = dataset.import_folder(data, Path(args.folder), args.name)
+    except dataset.DatasetError as exc:
+        print(f"not imported: {exc}")
+        return 1
+    if args.project:
+        from .web import projects
+
+        projects.add(data, args.project, res["id"])
+    st = res["stats"]
+    print(f"dataset {res['id']} '{res['name']}'{' (already imported)' if res['duplicate'] else ''}: {st['rows']} rows "
+          f"from {st['files']} files, {st['parts']} parts, {st['layers']} layers, {st['columns']} columns"
+          + (f"; in project {args.project}" if args.project else ""))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
@@ -173,6 +194,13 @@ def main(argv: list[str] | None = None) -> int:
     v.add_argument("--seed", type=int, default=0)
     v.add_argument("--max-cells", type=int, default=400, help="formula cells V2 compares per scenario")
     v.set_defaults(fn=_cmd_twin)
+
+    d = sub.add_parser("dataset", help="import a folder of headerless numeric CSV files as one dataset")
+    d.add_argument("folder", help="e.g. X4/part01, or a folder holding part01 ... part04")
+    d.add_argument("--name", help="the dataset's name (default: the folder's name)")
+    d.add_argument("--project", help="add it to this project id")
+    d.add_argument("--data", default="data", help="the data directory `sheetir serve` uses")
+    d.set_defaults(fn=_cmd_dataset)
 
     w = sub.add_parser("serve", help="start the local web UI")
     w.add_argument("--host", default="127.0.0.1", help="use 0.0.0.0 to share on the LAN")

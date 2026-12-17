@@ -51,6 +51,29 @@ def _pdf(text: str) -> bytes:
     return bytes(out)
 
 
+def _pdf_pages(pages: list[list[str]]) -> bytes:
+    """A PDF with one page per list of lines (Helvetica, 14 points apart)."""
+    n = len(pages)
+    objs = [b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [%s] /Count %d >>" % (b" ".join(b"%d 0 R" % (4 + 2 * k) for k in range(n)), n),
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
+    for k, lines in enumerate(pages):
+        ops = "BT /F1 10 Tf 72 760 Td 14 TL " + " ".join(f"({line}) Tj T*" for line in lines) + " ET"
+        stream = ops.encode()
+        objs.append(b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents %d 0 R "
+                    b"/Resources << /Font << /F1 3 0 R >> >> >>" % (5 + 2 * k))
+        objs.append(b"<< /Length %d >>\nstream\n" % len(stream) + stream + b"\nendstream")
+    out, offsets = bytearray(b"%PDF-1.4\n"), []
+    for i, o in enumerate(objs, start=1):
+        offsets.append(len(out))
+        out += b"%d 0 obj\n" % i + o + b"\nendobj\n"
+    xref = len(out)
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objs) + 1)
+    out += b"".join(b"%010d 00000 n \n" % o for o in offsets)
+    out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objs) + 1, xref)
+    return bytes(out)
+
+
 # ---- extraction -------------------------------------------------------------------------------------------------------
 
 def test_extract_markdown_docx_and_pdf():
@@ -184,3 +207,61 @@ def test_rule_answers_do_not_claim_the_documents(client):
     client.post(f"/api/projects/{pid}/docs", files={"file": ("a.md", b"text")})
     r = _stream(client, pid, {"message": "What issues are there?", "lang": "en"})
     assert r["source"] == "rules" and "knowledge" not in r
+
+
+# ---- pages and languages ------------------------------------------------------------------------------------------------
+
+def test_passages_from_a_pdf_carry_their_page(client, tmp_path):
+    pid = client.post("/api/projects", json={"name": "pdf"}).json()["id"]
+    filler = [f"Background line {i} about the scanning strategy, powder spreading and recoating." for i in range(45)]
+    pages = [filler] * 6 + [["The threshold of 100 corresponds to about 1850 degrees Celsius."]] + [filler] * 4
+    knowledge.add(tmp_path, pid, "spec.pdf", _pdf_pages(pages))
+    block, used = knowledge.context_for(tmp_path, pid, "What temperature does threshold 100 correspond to?")
+    assert "[page 7]\nThe threshold of 100" in block
+    assert used[0]["name"] == "spec.pdf" and not used[0]["whole"] and 7 in used[0]["pages"]
+
+
+class _Keywords:
+    def __init__(self):
+        self.calls = 0
+
+    def json(self, system, user, schema, name):
+        self.calls += 1
+        assert name == "keywords" and "English" in system
+        return {"keywords": ["threshold", "temperature", "Celsius"]}
+
+
+def test_a_chinese_question_searches_an_english_document_in_english(client, tmp_path):
+    pid = client.post("/api/projects", json={"name": "zh"}).json()["id"]
+    filler = "\n\n".join(f"Background paragraph {i} about scanning strategy and powder." * 8 for i in range(60))
+    knowledge.add(tmp_path, pid, "spec.md", (filler + "\n\nThe threshold of 100 is about 1850 Celsius.\n\n"
+                                             + filler).encode())
+    llm = _Keywords()
+    block, _ = knowledge.context_for(tmp_path, pid, "閾值 100 對應幾度？", llm)
+    assert llm.calls == 1 and "1850 Celsius" in block
+    block, _ = knowledge.context_for(tmp_path, pid, "What does threshold 100 mean?", llm)
+    assert llm.calls == 1  # same language: no extra call
+
+
+def test_the_document_file_is_served_inline(client):
+    pid = client.post("/api/projects", json={"name": "f"}).json()["id"]
+    doc = client.post(f"/api/projects/{pid}/docs", files={"file": ("spec.pdf", _pdf("Hello"), "application/pdf")}).json()
+    r = client.get(f"/api/projects/{pid}/docs/{doc['id']}/file")
+    assert r.status_code == 200 and r.headers["content-type"] == "application/pdf"
+    assert r.headers["content-disposition"].startswith("inline") and r.content.startswith(b"%PDF")
+
+
+def test_a_missing_pdf_library_says_how_to_install_it(monkeypatch):
+    import builtins
+
+    real = builtins.__import__
+
+    def no_pdfium(name, *a, **k):
+        if name == "pypdfium2":
+            raise ImportError("No module named 'pypdfium2'")
+        return real(name, *a, **k)
+
+    monkeypatch.setattr(builtins, "__import__", no_pdfium)
+    with pytest.raises(knowledge.DocError) as e:
+        knowledge.extract("spec.pdf", _pdf("x"))
+    assert e.value.kind == "missing_dependency" and "uv sync" in str(e.value)

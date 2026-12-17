@@ -12,6 +12,7 @@ import {
 } from "@/lib/api";
 import { useDialogFocus } from "@/lib/dialog-focus";
 import { type GraphEdge, type GraphNode, layoutHistory } from "@/lib/historyGraph";
+import { datasetCell } from "@/lib/datasetScope";
 import { niceLabel } from "@/lib/labels";
 import { useI18n } from "@/lib/i18n";
 
@@ -37,6 +38,8 @@ type Props = {
   onNewVersion: (id: string) => Promise<void>;
   /** Something in the history changed (e.g. a correction was proposed or reviewed). */
   onHistoryChanged: () => void;
+  /** A dataset: no formulas to verify or compute, so only the history and corrections of its values. */
+  datasetOnly?: boolean;
 };
 
 /** Where a what-if continues from: a recorded analysis and the changes it holds. */
@@ -125,7 +128,10 @@ const td = "px-3 py-1.5 align-top";
 /** A cell as a person reads it: its label in words, with the cell's address small beneath it (a link to the cell).
  * A cell without a label shows its address alone. */
 function CellName({ cell, label, onOpen }: { cell: string; label?: string | null; onOpen?: (cell: string) => void }) {
-  const nice = niceLabel(label);
+  const { t } = useI18n();
+  const d = datasetCell(cell);
+  // a dataset's value: "L0005.csv line 12 · Build time" above its address
+  const nice = d ? t.dataset.cell(d.file.split("/").pop() ?? d.file, d.row, label || t.dataset.column(d.column)) : niceLabel(label);
   const addr = onOpen
     ? <button onClick={() => onOpen(cell)} className={`${btnLink} font-mono ${nice ? "text-xs" : ""}`}>{cell}</button>
     : <span className={`font-mono text-blue-300 ${nice ? "text-xs" : ""}`}>{cell}</span>;
@@ -252,10 +258,11 @@ function ConfirmDialog({ open, title, body, confirm, tone = "primary", note, onC
   );
 }
 
-export function TwinView({ projectId, workbookId, versions, openRef, onOpened, onOpenCell, onNewVersion, onHistoryChanged }: Props) {
+export function TwinView({ projectId, workbookId, versions, openRef, onOpened, onOpenCell, onNewVersion, onHistoryChanged, datasetOnly = false }: Props) {
   const { t } = useI18n();
   const s = t.twin;
-  const [tab, setTab] = useState<TwinTab>("verify");
+  const [tab, setTab] = useState<TwinTab>(datasetOnly ? "history" : "verify");
+  const tabs = datasetOnly ? TABS.filter((x) => x.key === "history") : TABS;
   const [draft, setDraft] = useState<Draft>({ values: {}, parent: null });
   const actor = useActor();
   // The current version is the one uploaded (or made by an approval) last, not the highest number: an approval whose
@@ -281,8 +288,8 @@ export function TwinView({ projectId, workbookId, versions, openRef, onOpened, o
       <div className="mx-auto max-w-[92rem]">
         <div className="flex flex-wrap items-start gap-3">
           <div className="min-w-0 flex-1">
-            <h2 className="flex items-center gap-2 text-base font-semibold text-white"><GitBranch className="size-4 text-blue-300" />{s.title}</h2>
-            <p className="mt-0.5 max-w-3xl text-xs text-zinc-500">{s.sub}</p>
+            <h2 className="flex items-center gap-2 text-base font-semibold text-white"><GitBranch className="size-4 text-blue-300" />{datasetOnly ? s.datasetTitle : s.title}</h2>
+            <p className="mt-0.5 max-w-3xl text-xs text-zinc-500">{datasetOnly ? s.datasetSub : s.sub}</p>
           </div>
           <label className="flex items-center gap-2 text-xs text-zinc-400" title={s.byHint}>
             {s.by}
@@ -295,7 +302,7 @@ export function TwinView({ projectId, workbookId, versions, openRef, onOpened, o
         </div>
 
         <div role="tablist" className="mt-4 flex flex-wrap gap-1 border-b border-white/[0.07]">
-          {TABS.map(({ key, icon: Icon }) => (
+          {tabs.map(({ key, icon: Icon }) => (
             <button key={key} role="tab" aria-selected={tab === key} onClick={() => setTab(key)}
               className={`-mb-px flex items-center gap-1.5 rounded-t-md border-b-2 px-3 py-2 text-sm transition ${focus} ${tab === key ? "border-blue-400 text-white" : "border-transparent text-zinc-400 hover:text-zinc-200"}`}>
               <Icon className="size-4" />{s.tabs[key]}
@@ -1149,6 +1156,12 @@ function RecordDetail({ pid, rec, currentId, latest, versions, by, onCompare, on
   const r = full ?? rec;
   const result = (full?.result ?? {}) as Record<string, unknown>;
   const old = (r.params?.old ?? {}) as Record<string, string>;
+  const isDataset = versions.some((v) => v.kind === "dataset");
+  const labels = (r.params?.labels ?? {}) as Record<string, string | null>;
+  const cellWords = (cell: string) => {
+    const d = datasetCell(cell);
+    return d ? t.dataset.cell(d.file.split("/").pop() ?? d.file, d.row, labels[cell] || t.dataset.column(d.column)) : cell;
+  };
   const impact = correction ? (result.impact as ScenarioResult | null) : null;
   const outputs = (correction ? (impact?.outputs ?? []) : ((result.outputs as CellChange[] | undefined) ?? [])) as CellChange[];
   const reason = r.params?.reason as string | undefined;
@@ -1164,7 +1177,7 @@ function RecordDetail({ pid, rec, currentId, latest, versions, by, onCompare, on
   const changeList = (
     <ul className="mt-2 space-y-0.5 rounded-md bg-white/[0.03] px-3 py-2 font-mono text-xs">
       {Object.entries(r.changes).slice(0, 6).map(([cell, v]) => (
-        <li key={cell} className="truncate"><span className="text-blue-300">{cell}</span> <span className="text-zinc-500">{old[cell] || "—"} →</span> <span className="text-white">{fmtValue(v)}</span></li>
+        <li key={cell} className="truncate"><span className="text-blue-300">{cellWords(cell)}</span> <span className="text-zinc-500">{old[cell] || "—"} →</span> <span className="text-white">{fmtValue(v)}</span></li>
       ))}
       {nChanges > 6 && <li className="text-zinc-500">{t.twin.verify.more(nChanges - 6)}</li>}
     </ul>
@@ -1186,7 +1199,9 @@ function RecordDetail({ pid, rec, currentId, latest, versions, by, onCompare, on
               <tbody>
                 {Object.entries(r.changes).slice(0, 100).map(([cell, v]) => (
                   <tr key={cell} className="border-t border-white/[0.05]">
-                    <td className={td}><button onClick={() => onOpenCell(cell)} className={`${btnLink} font-mono`}>{cell}</button></td>
+                    <td className={td}>
+                      <button onClick={() => onOpenCell(cell)} title={cell} className={`${btnLink} ${datasetCell(cell) ? "" : "font-mono"}`}>{cellWords(cell)}</button>
+                    </td>
                     {correction && <td className={`${td} font-mono text-zinc-400`}>{old[cell] === "" ? "—" : old[cell] ?? "—"}</td>}
                     <td className={`${td} font-mono text-white`}>{fmtValue(v)}</td>
                   </tr>
@@ -1260,8 +1275,9 @@ function RecordDetail({ pid, rec, currentId, latest, versions, by, onCompare, on
                 <Action icon={X} label={h.reject} onClick={() => setAsk("reject")} />
               </>
             )}
-            <Action icon={Download} label={r.status === "approved" ? h.download : h.downloadPreview} why={!stored ? h.why.gone : null}
-              href={api.recordExportUrl(pid, rec.ref) + (by ? `?by=${encodeURIComponent(by)}` : "")} />
+            {!isDataset && <Action icon={Download} label={r.status === "approved" ? h.download : h.downloadPreview}
+              why={!stored ? h.why.gone : null}
+              href={api.recordExportUrl(pid, rec.ref) + (by ? `?by=${encodeURIComponent(by)}` : "")} />}
             <Action icon={GitCompare} label={h.diffPrev} busy={busy === "diff"} disabled={!!busy}
               why={r.status === "pending" ? h.why.notApplied : r.status !== "approved" ? h.why.notAppliedEver : !stored || !appliedStored ? h.why.gone : null}
               onClick={() => act("diff", async () => setDiff(await api.correctionDiff(pid, rec.ref)))} />
