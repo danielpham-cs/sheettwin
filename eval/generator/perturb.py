@@ -170,7 +170,7 @@ def _revenue_sheet(w: Writer, world: World, month: int | None):
     formats = {k: v for k, v in formats.items() if v}
     months = [month] if split else list(range(1, 13))
     by_code = {b["ma_cn"]: b for b in world.branches}
-    rows, region_ends = [], []
+    rows = []
     order = [b["ma_cn"] for b in world.branches]  # already grouped Bắc, Trung, Nam
     for m in months:
         rev = {x["ma_cn"]: x for x in world.revenue[m]}

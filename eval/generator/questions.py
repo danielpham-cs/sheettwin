@@ -102,7 +102,7 @@ def make_questions(world: World, wb_name: str, gold: dict, rng: random.Random, n
             answer=round(sum(r["doanh_thu"] for m in (1, 2, 3) for r in world.revenue[m] if r["ma_cn"] == b3["ma_cn"]), 1),
             atype="number", sources=["DT_T1", "DT_T2", "DT_T3"])))
         pool.append(("trap_units", dict(
-            question=f"Tổng chi phí tháng 2 và tháng 5 của toàn bộ chi nhánh là bao nhiêu (triệu đồng)?",
+            question="Tổng chi phí tháng 2 và tháng 5 của toàn bộ chi nhánh là bao nhiêu (triệu đồng)?",
             answer=round(total(world.revenue[2], "chi_phi") + total(world.revenue[5], "chi_phi"), 1), atype="number",
             sources=["DT_T2", "DT_T5"])))
     if "rename_cols" in p and split:
