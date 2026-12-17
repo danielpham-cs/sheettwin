@@ -15,6 +15,7 @@ validate is sent back with the error, up to llm.retries times. Reasoning blocks 
 
 Thinking is off unless asked for. How it is switched depends on the server (llm.thinking_param): chat_template_kwargs
 {"enable_thinking": …} for vLLM, SGLang and llama.cpp with Qwen templates, `think` for Ollama, nothing for OpenAI.
+`auto` picks `think` for an endpoint on Ollama's port (11434) or with "ollama" in its address.
 
 Every call is appended to <paths.log_dir>/llm.jsonl (messages, output, latency, tokens) when llm.log is on. The log
 holds workbook contents: it stays on this machine and is git-ignored.
@@ -143,6 +144,9 @@ def check_schema(value: Any, schema: dict, path: str = "$") -> None:
 
 # ---- client ----------------------------------------------------------------------------------------------------------
 
+_OLLAMA = re.compile(r":11434\b|ollama", re.IGNORECASE)
+
+
 class LLM:
     """A chat model on an OpenAI-compatible endpoint."""
 
@@ -155,7 +159,10 @@ class LLM:
         self.is_openai = "api.openai.com" in self.base_url
         self.provider = "OpenAI" if self.is_openai else self.base_url
         if thinking_param == "auto":
-            thinking_param = "none" if self.is_openai else "chat_template_kwargs"
+            # Ollama (its port is 11434) ignores chat_template_kwargs: left on, Qwen3 thinks before every answer, which
+            # is slow and can use up max_tokens before any answer is written
+            thinking_param = "none" if self.is_openai else "think" if _OLLAMA.search(self.base_url) \
+                else "chat_template_kwargs"
         self.thinking_param = thinking_param
         self.max_concurrency = max_concurrency
         self.log_path = Path(log_path) if log_path else None

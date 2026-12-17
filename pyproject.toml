@@ -17,6 +17,7 @@ dependencies = [
     "rank-bm25>=0.2.2",
     "pypdf>=4",
     "pycel>=1.0b30",
+    "pypdfium2>=4.30",
 ]
 
 [project.scripts]

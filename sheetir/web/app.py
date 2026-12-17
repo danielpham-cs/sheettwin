@@ -25,6 +25,7 @@ import logging
 import os
 import queue
 import re
+import shutil
 import sqlite3
 import tempfile
 import threading
@@ -38,11 +39,14 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from .. import __version__, explain, fixes
+from .. import dataset as datasets
+from .. import dataset_edits, dataset_report, dataset_rows, dictionary
+from ..dataset import DatasetError
 from ..agent.loop import answer as agent_answer
 from ..agent.tools import jsonable
 from ..agent.whatif_tools import WhatIfTools
 from ..build import build_ir
-from ..catalog.store import CatalogHandle, build_catalog
+from ..catalog.store import CATALOG_FILE, CatalogHandle, build_catalog
 from ..config import is_local_url
 from ..history import History
 from ..issue_view import GridBuilder, twin_values
@@ -93,13 +97,25 @@ def _folder(wid: str) -> Path:
     return p
 
 
+NOT_APPLICABLE = {"kind": "not_applicable",
+                  "message": "this is a dataset: it has no workbook structure, formulas or issues; ask about it in the "
+                             "chat, or look at its columns in the dataset view"}
+
+
 def _db_path(wid: str) -> Path:
     if not _ID_RE.match(wid):
         raise HTTPException(400, "bad workbook id")
     p = data_dir() / wid / "ir.db"
     if not p.exists():
+        if datasets.is_dataset(p.parent):
+            raise HTTPException(409, NOT_APPLICABLE)
         raise HTTPException(404, "workbook not found")
     return p
+
+
+def _is_dataset(wid: str | None) -> bool:
+    """A measurement dataset (sheetir.dataset) rather than a parsed workbook."""
+    return bool(wid) and _ID_RE.match(wid) is not None and datasets.is_dataset(data_dir() / wid)
 
 
 def _connect(wid: str) -> sqlite3.Connection:
@@ -162,8 +178,12 @@ def _ingest(data: bytes, filename: str, file_modified: str | None = None) -> dic
     if tables_from:
         base["learned"] = {"tables_from": tables_from}
     h = _catalog(wid)
+    try:  # no table, no formula, nearly only numbers: offer to import it as a dataset instead (rules, no model)
+        suggest = datasets.looks_like_dataset(db)
+    except sqlite3.Error:
+        suggest = False
     return {**base, "failed": False, "counts": _db_counts(db), "status": provenance.db_meta(db).get("parse_status", "unverified"),
-            "catalog": h.stats if h else None}
+            "catalog": h.stats if h else None, "kind": "workbook", "suggest_dataset": suggest}
 
 
 def _parse(folder: Path, src: Path) -> dict | None:
@@ -269,6 +289,264 @@ def upload(file: UploadFile, last_modified: int | None = Form(None), project: st
     return _in_project(_ingest(file.file.read(), file.filename, modified), project)
 
 
+# ---- datasets (sheetir.dataset) ---------------------------------------------------------------------------------------
+
+class DatasetFinish(BaseModel):
+    name: str
+    project: str | None = None
+
+
+class _dataset_errors(_project_errors):
+    """Turn DatasetError into a 400 with its kind, as other upload errors."""
+    def __exit__(self, kind, exc, tb):
+        if isinstance(exc, DatasetError):
+            raise HTTPException(400, {"kind": exc.kind, "message": str(exc)}) from exc
+        return super().__exit__(kind, exc, tb)
+
+
+@app.post("/api/datasets")
+def start_dataset():
+    """Start uploading a dataset: files go to /datasets/{upload}/files in batches, then /finish imports them."""
+    stage = datasets.staging(data_dir())
+    (stage / datasets.RAW).mkdir(parents=True)
+    return {"upload": stage.name}
+
+
+def _stage(upload: str) -> Path:
+    with _dataset_errors():
+        stage = datasets.staging(data_dir(), upload)
+    if not stage.is_dir():
+        raise HTTPException(404, "upload not found")
+    return stage
+
+
+@app.post("/api/datasets/{upload}/files")
+def add_dataset_files(upload: str, files: list[UploadFile], paths: list[str] = Form(...)):
+    """A batch of files, each with its path relative to the folder the user chose (webkitRelativePath)."""
+    stage = _stage(upload)
+    if len(paths) != len(files):
+        raise HTTPException(400, "send one path per file")
+    with _dataset_errors():
+        for f, rel in zip(files, paths):
+            datasets.add_file(stage, rel, f.file.read())
+    return {"upload": upload, "files": len(datasets.raw_files(stage))}
+
+
+@app.post("/api/datasets/{upload}/finish")
+def finish_dataset(upload: str, req: DatasetFinish):
+    """Import the uploaded files as one dataset (the same files again reuse it) and add it to `project`."""
+    if req.project:
+        with _project_errors():
+            projects.workbooks_of(data_dir(), req.project, set())  # 404 before importing
+    stage = _stage(upload)
+    with _dataset_errors():
+        res = datasets.finish(data_dir(), stage, req.name.strip() or "dataset")
+    return _in_project({**res, "kind": "dataset", "failed": False, "status": "dataset", "counts": None}, req.project)
+
+
+class DictionaryRequest(BaseModel):
+    project: str
+    doc: str | None = None  # the project document to read; by default the one that names the most columns
+
+
+class DictionaryEntry(BaseModel):
+    index: int
+    label: str
+    unit: str | None = None
+    definition: str = ""
+    page: int | None = None
+
+
+class DictionaryApply(BaseModel):
+    entries: list[DictionaryEntry]
+    source: str | None = None  # the document they come from, for citations: "NIST.AMS.100-69.pdf"
+
+
+def _dataset_folder(wid: str) -> Path:
+    folder = _folder(wid)
+    if not datasets.is_dataset(folder):
+        raise HTTPException(409, {"kind": "not_a_dataset", "message": "only a dataset has a column dictionary"})
+    return folder
+
+
+# ---- a dataset's rows: the data browser ----------------------------------------------------------------------------------
+
+def _dataset_folder(wid: str) -> Path:
+    folder = _folder(wid)
+    if not datasets.is_dataset(folder):
+        raise HTTPException(409, {"kind": "not_a_dataset", "message": "only a dataset has rows to browse"})
+    return folder
+
+
+def _rows_query(file: str | None, part: int | None, layer_min: int | None, layer_max: int | None,
+                layers: str | None, f: list[str]) -> dataset_rows.Query:
+    try:
+        return dataset_rows.Query(
+            file=file, part=part, layer_min=layer_min, layer_max=layer_max,
+            layers=[int(x) for x in layers.split(",") if x.strip()] if layers else [],
+            filters=[dataset_rows.Filter.parse(x) for x in f])
+    except ValueError as e:
+        raise HTTPException(400, {"kind": "bad_query", "message": str(e)}) from e
+
+
+@app.get("/api/workbooks/{wid}/files")
+def dataset_files(wid: str):
+    """A dataset's files: part, layer, rows, and the share of 0 in the column its warnings name (zero_column)."""
+    return dataset_rows.files(_dataset_folder(wid))
+
+
+@app.get("/api/workbooks/{wid}/rows")
+def dataset_rows_page(wid: str, file: str | None = None, part: int | None = None, layer_min: int | None = None,
+                      layer_max: int | None = None, layers: str | None = None, cols: str | None = None,
+                      f: list[str] = Query(default=[]), offset: int = 0, limit: int = 100):
+    """A page of a dataset's rows in the files picked (file, part, layer_min/layer_max, layers=7,9), each with its file,
+    its line in that file and whether it meets the filters (f=column:op:number, op one of eq ne gt ge lt le). The
+    rows that do not are kept, marked kept: false, so the browser can show them struck through."""
+    q = _rows_query(file, part, layer_min, layer_max, layers, f)
+    try:
+        return dataset_rows.browse(_dataset_folder(wid), q, [c for c in (cols or "").split(",") if c], offset, limit)
+    except dataset_rows.RowsError as e:
+        raise HTTPException(400, {"kind": "bad_query", "message": str(e)}) from e
+
+
+@app.get("/api/workbooks/{wid}/rows.csv")
+def dataset_rows_csv(wid: str, file: str | None = None, part: int | None = None, layer_min: int | None = None,
+                     layer_max: int | None = None, layers: str | None = None, cols: str | None = None,
+                     f: list[str] = Query(default=[])):
+    """The rows that meet the filters, as CSV (file, line, layer, then the columns)."""
+    folder = _dataset_folder(wid)
+    q = _rows_query(file, part, layer_min, layer_max, layers, f)
+    columns = [c for c in (cols or "").split(",") if c]
+    try:
+        stream = dataset_rows.export(folder, q, columns)
+        first = next(stream)  # a bad column or filter fails here, before the response starts
+    except dataset_rows.RowsError as e:
+        raise HTTPException(400, {"kind": "bad_query", "message": str(e)}) from e
+    name = json.loads((folder / "source.json").read_text(encoding="utf-8"))["name"]
+    safe = re.sub(r"[^\w.-]+", "_", name) or "dataset"
+
+    def body():
+        yield first
+        yield from stream
+    return StreamingResponse(body(), media_type="text/csv; charset=utf-8",
+                             headers={"Content-Disposition": f'attachment; filename="{safe}_rows.csv"'})
+
+
+# ---- a dataset's analysis (the Analysis view) and its report (the exports) ---------------------------------------------
+
+@app.get("/api/workbooks/{wid}/quality")
+def dataset_quality(wid: str):
+    """The data quality of a dataset: completeness, each column's quality, the findings (sheetir/dataset_report.py).
+    Computed once per state of the dataset (a few seconds for a part of 1.2 million rows), then read from quality.json."""
+    return dataset_report.analyze(_dataset_folder(wid))
+
+
+@app.get("/api/workbooks/{wid}/trend")
+def dataset_trend(wid: str, column: str, exclude_zeros: bool = False):
+    try:
+        return dataset_report.trend(_dataset_folder(wid), column, exclude_zeros)
+    except dataset_rows.RowsError as e:
+        raise HTTPException(400, {"kind": "bad_query", "message": str(e)}) from e
+
+
+@app.get("/api/workbooks/{wid}/compare")
+def dataset_compare(wid: str, by: str, column: str, exclude_zeros: bool = False):
+    try:
+        return dataset_report.compare(_dataset_folder(wid), by, column, exclude_zeros)
+    except dataset_rows.RowsError as e:
+        raise HTTPException(400, {"kind": "bad_query", "message": str(e)}) from e
+
+
+@app.get("/api/workbooks/{wid}/coverage")
+def dataset_coverage(wid: str):
+    return dataset_report.coverage(_dataset_folder(wid))
+
+
+DATASET_REPORTS = {"data_quality_report.html": ("資料品質報告", "HTML", "text/html; charset=utf-8",
+                                                dataset_report.to_html),
+                   "data_quality_report.md": ("資料品質報告", "Markdown", "text/markdown; charset=utf-8",
+                                              dataset_report.to_markdown)}
+
+
+def _dataset_report(wid: str, lang: str) -> dict:
+    """The report, with the dataset's versions and the corrections of them in the projects that hold it."""
+    folder = _dataset_folder(wid)
+    name = provenance.read(folder)["name"]
+    entries = [e for e in provenance.catalog(data_dir()) if e["name"].lower() == name.lower()]
+    versions = [{"version": e["version"], "id": e["id"], "made": e["first_uploaded"]}
+                for e in sorted(entries, key=lambda e: e["version"])]
+    ids = {e["id"] for e in entries}
+    records = []
+    for pid in sorted(projects.holders(data_dir(), wid)):
+        for r in History(projects.folder(data_dir(), pid)).list():
+            if r["kind"] in ("correction", "revert") and (r["workbook"] in ids or r.get("applied_as") in ids):
+                records.append(r)
+    records.sort(key=lambda r: r["created"] or "")
+    return dataset_report.report(folder, lang, versions, records)
+
+
+@app.get("/api/workbooks/{wid}/dictionary")
+def get_dictionary(wid: str):
+    return dictionary.current(_dataset_folder(wid))
+
+
+@app.post("/api/workbooks/{wid}/dictionary/suggest")
+def suggest_dictionary(wid: str, req: DictionaryRequest):
+    """Read the columns' names, units and definitions from the project's documents, for the user to check before
+    /dictionary applies them: the rules first; the language model when they leave columns out and one is set."""
+    folder = _dataset_folder(wid)
+    ncol = json.loads((folder / CATALOG_FILE).read_text(encoding="utf-8"))["stats"]["columns"]
+    with _doc_errors():
+        docs = [m for m in knowledge.listing(data_dir(), req.project) if not req.doc or m["id"] == req.doc]
+        if not docs:
+            raise HTTPException(404, "no document in this project to read the columns from")
+        tried = []
+        for m in docs:
+            pages = knowledge.pages(data_dir(), req.project, m["id"])
+            entries = [e for e in dictionary.from_pages(pages) if 1 <= e["index"] <= ncol]
+            tried.append({"doc": {"id": m["id"], "name": m["name"]}, "pages": pages, "entries": entries})
+    best = max(tried, key=lambda t: len(t["entries"]))
+    method = "rules"
+    llm = get_llm()
+    if len(best["entries"]) < ncol and llm is not None:
+        try:
+            by_llm = dictionary.from_llm(llm, best["pages"], ncol)
+        except Exception:  # noqa: BLE001 - the rules' reading still goes to the user
+            log.exception("dictionary: the language model could not read the columns")
+            by_llm = []
+        if len(by_llm) > len(best["entries"]):
+            best, method = {**best, "entries": by_llm}, "llm"
+    return {"doc": best["doc"], "method": method, "columns": ncol, "entries": best["entries"],
+            "problems": dictionary.check(best["entries"], ncol),
+            "candidates": [{**t["doc"], "found": len(t["entries"])} for t in tried]}
+
+
+@app.put("/api/workbooks/{wid}/dictionary")
+def apply_dictionary(wid: str, req: DictionaryApply):
+    """Name the dataset's columns as the user confirmed them; the card then gives the agent their units and
+    definitions."""
+    folder = _dataset_folder(wid)
+    gc.collect()  # a project chat may still hold the database open
+    dictionary.apply(folder, [e.model_dump() for e in req.entries], req.source)
+    rec = provenance.read(folder)
+    return {"id": wid, "name": rec["name"], "source": rec, **datasets.summary(folder)}
+
+
+@app.delete("/api/workbooks/{wid}/dictionary")
+def clear_dictionary(wid: str):
+    folder = _dataset_folder(wid)
+    gc.collect()
+    dictionary.clear(folder)
+    rec = provenance.read(folder)
+    return {"id": wid, "name": rec["name"], "source": rec, **datasets.summary(folder)}
+
+
+@app.delete("/api/datasets/{upload}")
+def cancel_dataset(upload: str):
+    shutil.rmtree(_stage(upload), ignore_errors=True)
+    return {"cancelled": upload}
+
+
 @app.post("/api/workbooks/sample")
 def sample(project: str | None = None):
     with tempfile.TemporaryDirectory() as tmp:
@@ -345,6 +623,10 @@ def _versions_of(wid: str) -> list[str]:
 
 @app.get("/api/workbooks/{wid}/summary")
 def summary(wid: str):
+    folder = _folder(wid)
+    if datasets.is_dataset(folder):  # rows, parts, layers and columns in place of sheets, formulas and issues
+        rec = provenance.read(folder)
+        return {"id": wid, "name": rec["name"], "source": rec, **datasets.summary(folder)}
     con = _connect(wid)
     meta = dict(con.execute("SELECT key, value FROM meta").fetchall())
     counts = {
@@ -413,6 +695,9 @@ def catalog(wid: str):
 @app.post("/api/workbooks/{wid}/catalog/rebuild")
 def rebuild_catalog(wid: str):
     folder = _folder(wid)
+    if datasets.is_dataset(folder):
+        datasets.write_catalog(folder, provenance.read(folder)["name"])
+        return _catalog_brief(_catalog(wid, build=False), folder)
     if (folder / CATALOG_ERROR).exists():
         (folder / CATALOG_ERROR).unlink()
     h = _build_catalog(folder)
@@ -495,7 +780,16 @@ def download_db(wid: str):
 
 @app.get("/api/workbooks/{wid}/diff")
 def diff(wid: str, against: str):
-    """Cells added, removed or changed from result `against` (e.g. the previous version) to this one."""
+    """Cells added, removed or changed from result `against` (e.g. the previous version) to this one; for a dataset,
+    the values that differ (a cell id is file!column-letter+row, sheetir/dataset_edits.py)."""
+    if _is_dataset(wid):
+        if not _is_dataset(against):
+            raise HTTPException(400, "compare a dataset with another version of it")
+        d = dataset_edits.diff(_folder(against), _folder(wid))
+        cells = [{"cell_id": c["cell"], "change": "changed", "old": c["a"], "new": c["b"]} for c in d["cells"]]
+        return {"counts": {"added": 0, "removed": 0, "changed": len(cells)}, "identical": not cells and not any(
+                    d["files"].values()), "sheets_added": d["files"]["added"], "sheets_removed": d["files"]["removed"],
+                "cells": cells, "truncated": d["truncated"]}
     return provenance.diff(_db_path(wid), _db_path(against))
 
 
@@ -768,9 +1062,7 @@ def delete(wid: str):
     # its statement cache reference each other, so it is not closed when the request ends. On Windows an open
     # connection keeps the file locked and unlink fails, so collect them first.
     gc.collect()
-    for p in folder.iterdir():
-        p.unlink()
-    folder.rmdir()
+    shutil.rmtree(folder)  # a dataset keeps its files in raw/
     projects.forget(data_dir(), wid)
     return {"deleted": wid}
 
@@ -1019,14 +1311,36 @@ def _whatif_tools(pid: str | None, wids: list[str], question: str) -> WhatIfTool
     return WhatIfTools(books, History(projects.folder(data_dir(), pid)), history_who(None), question)
 
 
-def _agent_reply(question: str, catalog, llm, lang: str, on_step, context: str = "", whatif=None) -> dict:
-    r = agent_answer(question, catalog, llm, lang=lang, on_step=on_step, context=context, whatif=whatif)
+def _dataset_tools(pid: str | None, catalog, question: str):
+    """The tools to correct the values of the datasets in `catalog` (agent/dataset_tools.py), recording in the history
+    of project `pid` (by default the first project that holds the first dataset); None when it holds no dataset."""
+    from ..agent.dataset_tools import DatasetTools
+    found = []
+    for c in catalog.cards:
+        if not datasets.is_dataset_card(c):
+            continue
+        wid = next((s.get("workbook_id") for s in c.sources if s.get("workbook_id")), None) \
+            or getattr(getattr(catalog, "folder", None), "name", None)
+        if not wid or not _ID_RE.match(wid) or not datasets.is_dataset(data_dir() / wid):
+            continue
+        found.append((wid, provenance.read(data_dir() / wid)["name"], data_dir() / wid, c))
+    if not found:
+        return None
+    if pid is None:
+        pid = next(iter(projects.holders(data_dir(), found[0][0])), projects.DEFAULT)
+    return DatasetTools(found, History(projects.folder(data_dir(), pid)), history_who(None), question)
+
+
+def _agent_reply(question: str, catalog, llm, lang: str, on_step, context: str = "", whatif=None,
+                 edits=None) -> dict:
+    r = agent_answer(question, catalog, llm, lang=lang, on_step=on_step, context=context, whatif=whatif, edits=edits)
     last_sql = next((x["sql"] for x in reversed(r.results) if x.get("sql")), None)
-    return jsonable({"records": whatif.records if whatif is not None else [],
+    records = (whatif.records if whatif is not None else []) + (edits.records if edits is not None else [])
+    return jsonable({"records": records,
         "reply": r.answer, "cells": [], "source": "agent", "model": r.model, "route": "data", "sql": last_sql,
         "grounded": r.grounded, "ungrounded": r.ungrounded, "steps": [s.model_dump() for s in r.steps],
         "results": [{**x, "rows": x["rows"][:50]} for x in r.results], "chart": r.chart,
-        "provenance": r.provenance, "stopped": r.stopped, "seconds": r.seconds})
+        "provenance": r.provenance, "method": r.method, "stopped": r.stopped, "seconds": r.seconds})
 
 
 def _chat(wid: str, req: ChatRequest, on_step=None, route: str | None = None, context: str = "",
@@ -1035,6 +1349,8 @@ def _chat(wid: str, req: ChatRequest, on_step=None, route: str | None = None, co
     data go to the agent over the catalog (sheetir.agent), questions about structure and issues to the IR-grounded
     Q&A (sheetir.understand.ask). If the model path fails, the rules answer and `fallback` says why. `route`: the
     question's route when the caller already knows it."""
+    if _is_dataset(wid):
+        return _dataset_chat(wid, req, on_step, context, pid)
     con = _connect(wid)
     llm = get_llm()
     if llm is None or _only_cells(con, req.message):
@@ -1057,6 +1373,25 @@ def _chat(wid: str, req: ChatRequest, on_step=None, route: str | None = None, co
                    lambda m: f"`{m[1]}`" if m[1] in known else m[0], r["reply"])
     return {"reply": reply, "cells": r["cells"], "source": "llm", "model": r["model"], "route": r["route"],
             "sql": r["sql"], "grounded": r["grounded"], "ungrounded": r["ungrounded"]}
+
+
+DATASET_NEEDS_MODEL = {
+    "zh": "資料集的問題要由語言模型查詢資料來回答，目前沒有設定模型。請在 .env 或 config/settings.yaml 設定模型後再問。",
+    "en": "Questions about a dataset are answered by the language model querying its data, and no model is "
+          "configured. Set one in .env or config/settings.yaml and ask again.",
+    "vi": "Câu hỏi về bộ dữ liệu được trả lời bằng mô hình ngôn ngữ truy vấn dữ liệu, nhưng chưa cấu hình mô hình.",
+}
+
+
+def _dataset_chat(wid: str, req: ChatRequest, on_step=None, context: str = "", pid: str | None = None) -> dict:
+    """A dataset has no IR for the rules or the structure Q&A: every question goes to the query agent."""
+    llm = get_llm()
+    if llm is None:
+        return {"reply": DATASET_NEEDS_MODEL.get(req.lang, DATASET_NEEDS_MODEL["en"]), "cells": [], "source": "rules"}
+    h = _catalog(wid, build=False)
+    if h is None or not h.cards:
+        raise HTTPException(409, {"kind": "no_catalog", "message": "the dataset has no catalog: rebuild it"})
+    return _agent_reply(req.message, h, llm, req.lang, on_step, context, edits=_dataset_tools(pid, h, req.message))
 
 
 @app.post("/api/workbooks/{wid}/chat")
@@ -1106,7 +1441,7 @@ def _project_chat(pid: str, req: ProjectChatRequest, on_step=None,
     asked = _standalone(question, history or [], get_llm())
     if asked != question:
         req = req.model_copy(update={"message": asked})
-    context, used = knowledge.context_for(data_dir(), pid, req.message)
+    context, used = knowledge.context_for(data_dir(), pid, req.message, get_llm())
     res = _project_answer(pid, req, on_step, context)
     if used and res.get("source") in ("llm", "agent"):  # the rules read none of it
         res["knowledge"] = used
@@ -1122,9 +1457,19 @@ def _project_chat(pid: str, req: ProjectChatRequest, on_step=None,
 
 def _project_answer(pid: str, req: ProjectChatRequest, on_step, context: str) -> dict:
     members = _project_members(pid)
-    focus = req.workbook if req.workbook and _ID_RE.match(req.workbook) and (data_dir() / req.workbook / "ir.db").exists() \
+    focus = req.workbook if req.workbook and _ID_RE.match(req.workbook) and (
+        (data_dir() / req.workbook / "ir.db").exists() or _is_dataset(req.workbook)) \
         else (members[0][0] if members else None)
     llm = get_llm()
+    if (focus is not None and _is_dataset(focus)) or (members and all(_is_dataset(m[0]) for m in members)):
+        # looking at a dataset, or only datasets here: no IR to route to, the agent answers (over every file)
+        if llm is None or len(members) <= 1:
+            target = focus or members[0][0]
+            return {**_chat(target, req, on_step, context=context, pid=pid), "workbook": target}
+        cat = ProjectCatalog(members)
+        return _agent_reply(req.message, cat, llm, req.lang, on_step, context,
+                            _whatif_tools(pid, [m[0] for m in members], req.message),
+                            _dataset_tools(pid, cat, req.message))
     if len(members) <= 1 or llm is None:
         if focus is None:
             raise HTTPException(400, "this project has no parsed workbook to answer from")
@@ -1141,7 +1486,8 @@ def _project_answer(pid: str, req: ProjectChatRequest, on_step, context: str) ->
         route = _route(req.message, llm, cat)
         if route in ("data", "what_if") or focus is None:
             wids = ([focus] if focus else []) + [m[0] for m in members]
-            return _agent_reply(req.message, cat, llm, req.lang, on_step, context, _whatif_tools(pid, wids, req.message))
+            return _agent_reply(req.message, cat, llm, req.lang, on_step, context, _whatif_tools(pid, wids, req.message),
+                                _dataset_tools(pid, cat, req.message))
     except Exception as e:  # noqa: BLE001 - as in _chat: the file in view still gets an answer, and the reason
         log.exception("project agent failed; answering about the workbook in view")
         if focus is None:
@@ -1211,6 +1557,20 @@ def project_doc_text(pid: str, doc_id: str):
     """The text extracted from a document, as the language model reads it."""
     with _doc_errors():
         return {"text": knowledge.text(data_dir(), pid, doc_id)}
+
+
+DOC_TYPES = {".pdf": "application/pdf", ".md": "text/markdown; charset=utf-8", ".markdown": "text/markdown; charset=utf-8",
+             ".txt": "text/plain; charset=utf-8",
+             ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"}
+
+
+@app.get("/api/projects/{pid}/docs/{doc_id}/file")
+def project_doc_file(pid: str, doc_id: str):
+    """The document as it was added, shown inline: the chat opens a PDF at a cited page with #page=N."""
+    with _doc_errors():
+        p, meta = knowledge.file(data_dir(), pid, doc_id)
+    return FileResponse(p, media_type=DOC_TYPES.get(p.suffix.lower(), "application/octet-stream"),
+                        headers={"Content-Disposition": f"inline; filename*=UTF-8''{quote(meta['name'])}"})
 
 
 @app.delete("/api/projects/{pid}/docs/{doc_id}")
@@ -1487,6 +1847,10 @@ def _export_bytes(wid: str, name: str, lang: str = "zh") -> bytes:
 
 @app.get("/api/workbooks/{wid}/exports")
 def list_exports(wid: str, lang: str = "zh"):
+    if _is_dataset(wid):  # a dataset's report: the analysis view's findings, to download
+        r = _dataset_report(wid, lang)
+        return [{"name": n, "label": label, "format": fmt, "size": len(render(r).encode("utf-8")), "source": False}
+                for n, (label, fmt, _, render) in DATASET_REPORTS.items()]
     db = _db_path(wid)
     out = [{"name": src.name, "label": "原始活頁簿", "format": src.suffix[1:].upper(), "size": src.stat().st_size,
             "source": True} for src in db.parent.iterdir() if src.suffix.lower() in SUFFIXES]
@@ -1504,6 +1868,15 @@ def list_exports(wid: str, lang: str = "zh"):
 def download_export(wid: str, name: str, lang: str = "zh", inline: bool = False):
     """One converted file. Reports are written in `lang` (zh | en); with `inline`, a report opens in the browser
     instead of downloading (the HTML report can then be printed or saved as PDF)."""
+    if _is_dataset(wid):
+        if name not in DATASET_REPORTS:
+            raise HTTPException(404, "no such export")
+        label, fmt, media, render = DATASET_REPORTS[name]
+        stem = re.sub(r"[^\w.-]+", "_", provenance.read(_folder(wid))["name"]) or "dataset"
+        filename = f"{stem}.{wid}.{name.replace('.html', '.en.html').replace('.md', '.en.md') if lang == 'en' else name}"
+        disposition = "inline" if inline else "attachment"
+        return Response(render(_dataset_report(wid, lang)).encode("utf-8"), media_type=media,
+                        headers={"Content-Disposition": f"{disposition}; filename*=UTF-8''{quote(filename)}"})
     db = _db_path(wid)
     stem = Path(dict(_connect(wid).execute("SELECT key, value FROM meta").fetchall())["source"]).stem
     if name == "ir.db":

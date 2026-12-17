@@ -154,6 +154,7 @@ uv run sheetir twin   samples/quotation.xlsx -o model.py   # Python twin with V1
 | [How it works](docs/how-it-works.md) | The four layers, table and relation detection, every issue kind, self-checks |
 | [Python twin](docs/twin.md) | Translation, V1 / V2, what-if, sensitivity, goal seek, history, corrections |
 | [Chat](docs/chat.md) | Model setup, grounded answers, the query agent and its catalog, projects and context |
+| [Datasets](docs/datasets.md) | Folders of measurement CSV files: import, column names from a document, browsing rows, corrections, analysis and quality report |
 | [Reference](docs/reference.md) | Command line, HTTP API, storage layout, database schema, example SQL |
 | [Benchmarks](docs/benchmarks.md) | Every measured result, with how it was measured |
 | [Development](docs/development.md) | Project layout, tests, working on the UI, screenshots |
