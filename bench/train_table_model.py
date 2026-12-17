@@ -28,9 +28,13 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 sys.path.insert(0, str(Path(__file__).parent))
 from eval_statsheets import match, report  # noqa: E402
+
+if TYPE_CHECKING:
+    import lightgbm
 
 EMPTY, HEADER, DATA = 0, 1, 2
 PARAMS = dict(objective="binary", num_leaves=15, learning_rate=0.05, min_data_in_leaf=20,
@@ -169,7 +173,7 @@ def run_worker(args: list[str], timeout: int) -> dict | list | None:
 
 # ---- training and export ---------------------------------------------------------------------------
 
-def train(examples: list) -> "lightgbm.Booster":
+def train(examples: list) -> lightgbm.Booster:
     import lightgbm as lgb
     import numpy as np
     X = np.array([x for x, _ in examples], dtype=float)

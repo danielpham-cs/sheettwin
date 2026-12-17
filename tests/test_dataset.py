@@ -8,7 +8,6 @@ from fastapi.testclient import TestClient
 
 import sheetir.web.app
 from sheetir import dataset
-from sheetir.catalog.project import ProjectCatalog
 from sheetir.catalog.store import CatalogHandle
 from sheetir.web.app import app
 
