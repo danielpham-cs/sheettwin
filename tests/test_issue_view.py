@@ -63,6 +63,23 @@ def test_a_formula_reading_another_row_is_compared_with_its_kind(tmp_path):
     assert g["cells"]["D6"]["v"] == 450000  # B3 * 1500, computed by the twin
 
 
+def test_a_formula_reading_another_column_is_shown_on_its_row_under_the_row_it_reads(tmp_path):
+    from test_issue_clarity import depreciation
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "S"
+    depreciation(ws)
+    wb.save(tmp_path / "b.xlsx")
+    db = build_ir(tmp_path / "b.xlsx", tmp_path / "b.db", verify=False).db_path
+    con = sqlite3.connect(db)
+    g = GridBuilder(con, twin_values(db)).grid(_issue(con, "S!G61", "col_mismatch"))
+    assert (g["mode"], g["rows"], [c["letter"] for c in g["cols"]]) == ("window", [38, 61], ["B", "E", "F", "G", "H"])
+    assert g["marks"] == {"G61": "bad", "F38": "ref_bad", "G38": "ref_good",
+                          "E61": "ok_row", "F61": "ok_row", "H61": "ok_row"}
+    assert g["highlight"] == ["F38"] and g["cells"]["B61"]["v"] == "Depreciation"
+    assert (g["cells"]["F38"]["v"], g["cells"]["G38"]["v"], g["cells"]["G61"]["v"]) == (1, 0, 250)  # year 5 of 4
+
+
 def test_captions_name_cells_the_way_the_sheet_does(sample):
     gb = GridBuilder(sqlite3.connect(sample))
     assert [gb.caption(c) for c in ("Quote!I13", "Quote!J13", "Quote!I22", "Report!B3", "Inputs!B6")] == [

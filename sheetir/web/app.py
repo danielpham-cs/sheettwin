@@ -834,7 +834,7 @@ def apply_fixes(wid: str, req: ApplyFixes):
     edits = {c: usable[c] for c in req.cells if c in usable}
     if not edits:
         raise HTTPException(400, "none of these cells has a fix that can be applied")
-    data = fixes.apply(src, edits)
+    data = fixes.apply(src, edits, _db_path(wid))
     res = _ingest(data, provenance.read(folder)["name"])
     projects.follow(data_dir(), wid, res["id"])
     record_edit(wid, res["id"], res["duplicate"], edits, "fix", req.by)
@@ -932,7 +932,7 @@ def edit_cells(wid: str, req: Edits):
     if not req.edits or len(req.edits) > MAX_EDITS:
         raise HTTPException(400, f"send between 1 and {MAX_EDITS} edits")
     try:
-        data = fixes.apply(src, req.edits)
+        data = fixes.apply(src, req.edits, _db_path(wid))
     except (ValueError, KeyError) as exc:
         raise HTTPException(400, str(exc)) from exc
     res = _ingest(data, provenance.read(folder)["name"])
@@ -1133,6 +1133,8 @@ def cell_names(wid: str, ids: str):
             left = _rows(con, "SELECT value FROM cells WHERE sheet = ? AND row = ? AND col < ? AND vtype = 'text' "
                               "ORDER BY col DESC LIMIT 1", r["sheet"], r["row"], r["col"])
             row_label = _loads(left[0]["value"]) if left else None
+        if isinstance(row_label, str):
+            row_label = row_label.strip()  # line items are often indented with spaces
         out[r["cell_id"]] = {
             "param": r["param"], "header": r["header"], "table": r["table_name"], "row_label": row_label,
             "semantic": r["semantic"], "role": r["role"], "value": _loads(r["value"]),

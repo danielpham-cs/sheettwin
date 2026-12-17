@@ -48,4 +48,4 @@ with `ONEAPI_DEVICE_SELECTOR=level_zero:0` instead of the `llm` service.
 
 ## Rules of the VM
 - Never bind port **8888**: it is JupyterLab, the only way in.
-- The reservation ends **2026-12-02 11:23** (hard 30-day limit). Run `./backup.sh` and download the archive before then.
+- The reservation ends **2026-12-22 11:23**. Run `./backup.sh` and download the archive before then.

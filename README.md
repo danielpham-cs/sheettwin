@@ -4,7 +4,9 @@
 the workbook into a verified Python model you can ask questions of and run what-if scenarios on, without ever
 changing the original file.**
 
-It runs on your own machine. A language model is optional, and with a local one no data leaves the machine.
+It runs on your own machine. A language model is optional, and with a local one no data leaves the machine. Our
+reference setup serves a 35B open-weight model on two Intel Arc Pro B70 cards, next to the app
+([details](#running-on-intel-arc-pro-b70)).
 
 ## Why
 
@@ -102,8 +104,50 @@ Details: [how SheetIR reads a workbook](docs/how-it-works.md) · [Python twin an
 | **Enron Errors Corpus** (36 documented errors in 29 workbooks) | Totals that stop short: 7 of the 15 range errors found at the documented cells (earlier rules: 2); of the 43 such issues raised, 38 are at documented errors |
 | **180 questions** on 30 generated messy workbooks | 100% correct, against 38.3% for pasting the workbook into the prompt and 73.3% for the same agent on raw sheets |
 | **StatSheets** table detection (294 tables) | F1 78.0% at IoU ≥ 0.8 |
+| **Local model on 2× Intel Arc Pro B70** (sample workbook, 3 questions) | 86 tokens/s; a chat answer in 2.3–6.2 s |
 
 More, with how each was measured: [benchmarks](docs/benchmarks.md).
+
+## Running on Intel Arc Pro B70
+
+Built for the 2026 ASUS UGen AI League hackathon, this setup keeps everything on one machine: the app and the
+language model run side by side on a workstation with two Intel Arc Pro B70 cards (32 GB each), and the chat never
+calls an outside AI service.
+
+```mermaid
+flowchart LR
+    B["Browser"] --> S["SheetTwin<br/>parse · audit · twin · agent<br/>(CPU)"]
+    S -- "OpenAI API<br/>127.0.0.1:8000" --> V["vLLM 0.33 for Intel XPU<br/>oneAPI · XPU graph<br/>Qwen3.6-35B-A3B FP8"]
+    V --> G1["Arc Pro B70 #1<br/>32 GB"]
+    V --> G2["Arc Pro B70 #2<br/>32 GB"]
+```
+
+- **The model needs both cards.** Qwen3.6-35B-A3B in FP8 (open weights, mixture-of-experts) is 37.5 GB, more than one
+  32 GB card holds, so vLLM splits it across the two with tensor parallelism (`--tensor-parallel-size 2`).
+- **The serving stack was chosen by measurement.** We ran the same questions on four backends on this machine; moving
+  from eager execution to vLLM's XPU graph took decoding from 3.5 to 86 tokens per second:
+
+  | Backend | Cards | Decode | A chat answer |
+  |---|---|---|---|
+  | vLLM 0.26 FP8, eager | 2 | 3.5 tok/s | 78–115 s |
+  | llama.cpp SYCL, GGUF Q5_K_M | 1 | 91 tok/s | 4.8–8.9 s |
+  | **vLLM 0.33 FP8 + XPU graph (what we run)** | 2 | 86 tok/s | **2.3–6.2 s** |
+  | vLLM AWQ int4 | – | fails: MoE kernel error on XPU | – |
+
+- **A model this size is enough, because the model is not asked to do the hard part.** Table structure, formulas and
+  recalculation are worked out by code before the model is called; the model chooses a tool, writes one query and
+  words the answer (see [How it works](#how-it-works)). Only the language model uses the GPUs.
+- **It works offline.** The weights are loaded from the local cache with `HF_HUB_OFFLINE=1`, the model server listens
+  on `127.0.0.1` only, and the vLLM image is pinned by digest.
+- **One card is enough for a smaller setup:** llama.cpp with SYCL and the Q5_K_M GGUF runs on a single card, about
+  2–3 s slower per answer.
+
+```bash
+cd deploy/intel-cloud && docker compose up -d --build   # vLLM on both cards, then the app
+```
+
+The Compose file, the measurements and the single-card fallback are in
+[deploy/intel-cloud](deploy/intel-cloud/README.md).
 
 ## Quick start
 
@@ -151,6 +195,7 @@ uv run sheetir twin   samples/quotation.xlsx -o model.py   # Python twin with V1
 |---|---|
 | [Using the app](docs/user-guide.md) | A tour of every view: adding data, chat, structure, SQL, issues, charts, graph, twin |
 | [Setup](docs/setup.md) | Docker, from source, Windows notes, several users on one server, troubleshooting |
+| [Intel Arc deployment](deploy/intel-cloud/README.md) | Docker Compose with vLLM on two Arc Pro B70 cards, measured backends, single-card fallback |
 | [How it works](docs/how-it-works.md) | The four layers, table and relation detection, every issue kind, self-checks |
 | [Python twin](docs/twin.md) | Translation, V1 / V2, what-if, sensitivity, goal seek, history, corrections |
 | [Chat](docs/chat.md) | Model setup, grounded answers, the query agent and its catalog, projects and context |

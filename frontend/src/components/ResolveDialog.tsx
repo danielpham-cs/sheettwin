@@ -229,6 +229,7 @@ function RecText({ rec }: { rec: NonNullable<IssueEntry["recommendation"]> }) {
     case "clear": return <>{r.clear}</>;
     case "fixed_value": return <>{r.fixed_value(String(p.value))}</>;
     case "own_row": return <>{r.own_row(String(p.from), String(p.to))}</>;
+    case "own_column": return <>{r.own_column(String(p.from), String(p.to))}</>;
     case "widen_range": return <>{r.widen_range(String(p.from), String(p.to))}</>;
     case "rewrite": {
       const changes = (p.changes ?? []) as { kind: string; function?: string; target?: string; old?: string; new?: string }[];

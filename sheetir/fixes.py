@@ -17,6 +17,8 @@ Everything else (links to other files, #REF!, structured references to missing t
   hardcoded_constant the constant moved into an empty input cell (next to the parameters), and every formula of the
                      group pointing at it
   approximate_lookup an exact-match argument added (VLOOKUP / HLOOKUP: FALSE, MATCH: 0)
+  row_mismatch, col_mismatch
+                     the misplaced reference moved to the formula's own row (col_mismatch: its own column)
   orphan             the unused value cleared
   volatile           the formula replaced by its last result (when the file has one)
   not understood     as `suggest`
@@ -25,7 +27,9 @@ The user may change any proposed content before applying it. Contents are writte
 formula, "" clears the cell, numbers and TRUE / FALSE are typed, anything else is text.
 
 `apply` writes a new .xlsx in which only the edited cells differ, editing the package's XML in place: re-saving with
-openpyxl would drop charts, images and macros. Excel is told to recalculate when it opens the file.
+openpyxl would drop charts, images and macros. Excel is told to recalculate when it opens the file. Given the
+workbook's SheetIR database, it also removes the results Excel saved for the formulas that read an edited cell
+(`stale_after`): they are no longer the workbook's values, and the twin's check compares only with values Excel computed.
 """
 
 from __future__ import annotations
@@ -549,12 +553,13 @@ def _extract_constant(book: Book, issue: dict) -> dict | None:
                                                    "cells": len(members)}, "edits": edits}
 
 
-_ROW_DETAIL = re.compile(r"reads (?P<src>\S+) from row \d+; .*\((?P<own>\S+) here\)")
+_ROW_DETAIL = re.compile(r"reads (?P<src>\S+) from (?:row \d+|column [A-Z]+); .*\((?P<own>\S+) here\)")
 
 
 def _own_row(book: Book, issue: dict) -> dict | None:
     """A row_mismatch fixed: the reference to the other row pointed at the same column on the formula's own row
-    (F10 = D5*1500 -> D10*1500), keeping its `$` anchors."""
+    (F10 = D5*1500 -> D10*1500), keeping its `$` anchors. A col_mismatch likewise, at the same row in the formula's own
+    column (G61 = ...*F38 -> ...*G38)."""
     m = _ROW_DETAIL.match(issue.get("detail") or "")
     cell = issue["cell"]
     items = m and _tokens(book.formulas.get(cell, ""))
@@ -575,7 +580,8 @@ def _own_row(book: Book, issue: dict) -> dict | None:
             tok.value, hit = text, True
     if not hit:
         return None
-    return {"type": "own_row", "params": {"from": m["src"], "to": m["own"]}, "edits": {cell: _render(items)}}
+    return {"type": "own_column" if issue["kind"] == "col_mismatch" else "own_row",
+            "params": {"from": m["src"], "to": m["own"]}, "edits": {cell: _render(items)}}
 
 
 def _widen_range(book: Book, issue: dict) -> dict | None:
@@ -642,7 +648,7 @@ def _recommend_one(book: Book, issue: dict, understood: dict[str, dict]) -> dict
             return None
         if kind in ("inconsistent_formula", "hardcoded_in_formula_column", "missing_formula"):
             return _follow_column(book, cell)
-        if kind == "row_mismatch":
+        if kind in ("row_mismatch", "col_mismatch"):
             return _own_row(book, issue)
         if kind == "range_omits_adjacent":
             return _widen_range(book, issue)
@@ -851,8 +857,64 @@ def _grow_dimension(xml: str, row: int, col: int) -> str:
     return xml[:m.start(1)] + f"{num_to_col(c1)}{r1}:{num_to_col(c2)}{r2}" + xml[m.end() - 1:]  # keep the closing quote
 
 
-def apply(src: str | Path, edits: dict[str, str]) -> bytes:
-    """A copy of the .xlsx at `src` with each cell in `edits` (cell id -> contents as typed in Excel) set."""
+def stale_after(db: str | Path, cells) -> set[str]:
+    """The formula cells that read one of `cells` (cell ids), directly or through other formulas, in the workbook of
+    SheetIR database `db`. Once those cells change, the results Excel saved for these are not the workbook's values
+    any more. A range counts for every cell inside it, empty ones too (a value typed into a gap of SUM(B2:B9)).
+    Formulas that build their reference when they run (INDIRECT, OFFSET) cannot be followed and are not included."""
+    con = sqlite3.connect(db)
+    try:
+        readers: dict[str, set[str]] = {}
+        for src, dst in con.execute("SELECT src_id, dst_cell FROM edges WHERE src_kind = 'cell'"):
+            readers.setdefault(src, set()).add(dst)
+        areas: dict[str, list[tuple]] = {}
+        for sheet, r1, c1, r2, c2, dst in con.execute(
+                "SELECT r.sheet, r.r1, r.c1, r.r2, r.c2, e.dst_cell FROM edges e "
+                "JOIN ranges r ON r.range_id = e.src_id WHERE e.src_kind = 'range'"):
+            areas.setdefault(sheet, []).append((r1, c1, r2, c2, dst))
+    finally:
+        con.close()
+    start = set(cells)
+    seen, todo = set(start), list(start)
+    while todo:
+        cell = todo.pop()
+        sheet, row, col = split_id(cell)
+        direct = set(readers.get(cell, ()))
+        for r1, c1, r2, c2, dst in areas.get(sheet, ()):  # None: a whole column (rows) or a whole row (columns)
+            if (r1 is None or r1 <= row) and (r2 is None or row <= r2) and \
+                    (c1 is None or c1 <= col) and (c2 is None or col <= c2):
+                direct.add(dst)
+        for d in direct - seen:
+            seen.add(d)
+            todo.append(d)
+    return seen - start
+
+
+_C_RE = re.compile(r"<c\b(?P<attrs>[^>]*?)(?:/>|>(?P<body>.*?)</c>)", re.S)
+_V_RE = re.compile(r"<v\b[^>]*?(?:/>|>.*?</v>)", re.S)
+_ADDRESS_RE = re.compile(r'\br="([A-Z]+\d+)"')
+_TYPE_RE = re.compile(r'\st="[^"]*"')
+
+
+def _drop_results(xml: str, a1s: set[str]) -> str:
+    """Remove the saved result of each formula cell in `a1s`: the formula alone is left, as in a workbook Excel has
+    not calculated yet. The `t` attribute says what type the result was, so it goes too."""
+    def strip(m: re.Match) -> str:
+        attrs, body = m.group("attrs"), m.group("body")
+        r = _ADDRESS_RE.search(attrs)
+        if not body or r is None or r.group(1) not in a1s or "<f" not in body or "<v" not in body:
+            return m.group(0)
+        return f"<c{_TYPE_RE.sub('', attrs)}>{_V_RE.sub('', body)}</c>"
+
+    return _C_RE.sub(strip, xml)
+
+
+def apply(src: str | Path, edits: dict[str, str], db: str | Path | None = None) -> bytes:
+    """A copy of the .xlsx at `src` with each cell in `edits` (cell id -> contents as typed in Excel) set.
+
+    With `db`, the SheetIR database of `src`, the formulas that read an edited cell lose the result Excel saved for
+    them (`stale_after`). Without it those results stay in the file although the edit made them wrong, and whatever
+    reads the file before Excel recalculates it takes them for the workbook's values."""
     src = Path(src)
     with zipfile.ZipFile(src) as z:
         parts = _sheet_parts(z)
@@ -862,16 +924,23 @@ def apply(src: str | Path, edits: dict[str, str]) -> bytes:
             if sheet not in parts:
                 raise ValueError(f"{cell}: sheet not found in the package")
             by_part.setdefault(parts[sheet], []).append((row, col, text))
+        stale: dict[str, set[str]] = {}
+        for cell in stale_after(db, edits) if db is not None else ():
+            sheet, row, col = split_id(cell)
+            if sheet in parts:
+                stale.setdefault(parts[sheet], set()).add(f"{num_to_col(col)}{row}")
         out = io.BytesIO()
         with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zout:
             for info in z.infolist():
                 data = z.read(info.filename)
-                if info.filename in by_part:
+                if info.filename in by_part or info.filename in stale:
                     xml = data.decode("utf-8")
-                    for row, col, text in by_part[info.filename]:
+                    for row, col, text in by_part.get(info.filename, ()):
                         xml = _set_cell(xml, row, col, text)
                         if text != "":
                             xml = _grow_dimension(xml, row, col)
+                    if info.filename in stale:
+                        xml = _drop_results(xml, stale[info.filename])
                     data = xml.encode("utf-8")
                 elif info.filename == "xl/workbook.xml":
                     data = _recalc_on_load(data.decode("utf-8")).encode("utf-8")

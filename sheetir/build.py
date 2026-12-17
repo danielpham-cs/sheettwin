@@ -36,7 +36,7 @@ def number_text(v: float) -> str:
 
 SEVERITY = {
     "inconsistent_formula": "high", "hardcoded_in_formula_column": "high", "missing_formula": "medium",
-    "row_mismatch": "high", "range_omits_adjacent": "high",
+    "row_mismatch": "high", "col_mismatch": "high", "range_omits_adjacent": "high",
     "broken_ref": "high", "external_link": "high", "unknown_sheet": "high", "parse_error": "high",
     "dynamic_ref": "medium", "volatile": "low", "unresolved_ref": "medium", "unresolved_name": "medium",
     "array_formula": "low", "data_table": "high", "cycle": "high",
@@ -246,7 +246,8 @@ def _build(src: Path, book: Path, notes: list[str], db_path: str | Path, table_s
         # A 2-column "label | value" block whose values are referenced one by one
         # is a parameter list, not an entity table.
         value_fields = [f for f in t.fields if f.col != t.key_col]
-        if t.key_col is not None and len(value_fields) == 1 and value_fields[0].kind == "data":
+        labelled = t.key_col is not None and all((t.sheet, r, t.key_col) in cells for r in t.data_rows())
+        if labelled and len(value_fields) == 1 and value_fields[0].kind == "data":
             vals = [(t.sheet, r, value_fields[0].col) for r in t.data_rows()]
             if sum(v in direct_refs for v in vals) * 2 >= len(vals):
                 t.kind = "parameter_list"
@@ -296,9 +297,11 @@ def _build(src: Path, book: Path, notes: list[str], db_path: str | Path, table_s
                     add_param(ck, str(cells[(t.sheet, r, t.key_col)].value))
             continue
         fname = {f.col: f.name for f in t.fields}
+        row_keys: set[str] = set()
         for r in t.data_rows():
             key_cell = cells.get((t.sheet, r, t.key_col)) if t.key_col else None
-            row_key = str(key_cell.value) if key_cell else str(r - t.row_start)
+            # a label column (structure._label_col) may leave a row unnamed or name two rows alike
+            row_key = unique(str(key_cell.value).strip() if key_cell else str(r - t.row_start), row_keys)
             for c in range(t.c1, t.c2 + 1):
                 if (t.sheet, r, c) in cells:
                     semantic[(t.sheet, r, c)] = f'{t.name}["{row_key}"].{fname[c]}'
@@ -331,19 +334,31 @@ def _build(src: Path, book: Path, notes: list[str], db_path: str | Path, table_s
         for flag in cells[ck].flags:
             issue(flag, cells[ck].formula, ck)
     off_row = _row_mismatches(parsed, cells)
+    off_col = _col_mismatches(parsed, cells)
+    # A formula both rules see is told by the one whose evidence is written like it: G61 reads F38 where the other
+    # depreciation formulas of row 61 read row 38 in their own column, while what column G reads on its own rows
+    # (G60 = (F60-F61)*G38) is another computation.
+    for ck in set(off_row) & set(off_col):
+        if _row_backed(parsed, ck, off_row[ck][0][2]):
+            del off_col[ck]
+        else:
+            del off_row[ck]
     for ck, (src, own) in sorted(off_row.items()):
         issue("row_mismatch", f"reads {addr(*src)} from row {src[1]}; the other formulas of column "
               f"{num_to_col(ck[2])} read column {num_to_col(src[2])} on their own row ({addr(*own)} here)", ck)
+    for ck, (src, own) in sorted(off_col.items()):
+        issue("col_mismatch", f"reads {addr(*src)} from column {num_to_col(src[2])}; the other formulas of row "
+              f"{ck[1]} written like it read row {src[1]} in their own column ({addr(*own)} here)", ck)
     short = _range_omissions(parsed, cells, keys, precedents, range_members, table_of)
     for ck, (fn, ref, runs, wider) in sorted(short.items()):
         issue("range_omits_adjacent", omission_detail(fn, ref, runs, wider), ck)
     left_out = {n for _, _, runs, _ in short.values() for run in runs for n in run}
     # A formula that breaks its column is one problem, however many rules see it: the more specific one reports it.
-    wrong_formula = set(off_row)
+    wrong_formula = set(off_row) | set(off_col)
     for t in tables:
         if t.kind == "data":
-            for ck, kind, detail, strong in field_anomalies(t, cells, keys):
-                if kind == "inconsistent_formula" and ck in off_row:
+            for ck, kind, detail, strong in field_anomalies(t, cells, keys, refs_of):
+                if kind == "inconsistent_formula" and (ck in off_row or ck in off_col):
                     continue
                 # in a column that mixes formulas, a different one may be intended: worth a look, not an alarm
                 issue(kind, detail, ck, severity=None if strong else "medium")
@@ -514,6 +529,57 @@ def _row_mismatches(parsed: dict[CellKey, ParsedFormula], cells) -> dict[CellKey
                 out[ck] = (src, mine)
     return out
 
+
+
+def _shape(pf: ParsedFormula) -> tuple:
+    """A formula's text without its references: formulas copied from one another have the same shape."""
+    return tuple(v if k == "t" else None for k, v in pf.template)
+
+
+def _col_mismatches(parsed: dict[CellKey, ParsedFormula], cells) -> dict[CellKey, tuple[CellKey, CellKey]]:
+    """_row_mismatches across a row: formulas that read a cell of another column from a row the other formulas of their
+    own row, written like them, read in their own column. G61 = IF(C8=1,((C4-C7)/C6)*F38, ...G38...) where F61, H61
+    and L61 read F38, H38 and L38 alone: a formula copied across the years whose reference was not moved to its column.
+    Only formulas of the same shape (the same text but for their references) are compared, so that a formula reading a
+    row in two columns on purpose (G5 = G4-F4) is compared with its kind only; and a reading in several columns counts
+    against the pattern (G61 reads G38 too, the cell it should read). Only a reference with no `$` on its column counts
+    as misplaced. The row's formulas of that shape must read that row in their own column alone in at least two other
+    cells and three times as often as not, and in the formula's own column that row must hold a value.
+    Returns {formula cell: (the cell it reads, the cell of that row in its own column)}."""
+    reads: dict[tuple, list[tuple[CellKey, CellKey | None]]] = defaultdict(list)
+    for ck, pf in parsed.items():
+        sheet, row, col = ck
+        cols_read: dict[int, set[int]] = defaultdict(set)  # row read -> columns read there
+        for ref, via in pf.refs:
+            if via == "direct" and ref.is_cell and ref.sheet == sheet and ref.r1 != row and not ref.ac1:
+                cols_read[ref.r1].add(ref.c1)
+        shape = _shape(pf) if cols_read else None
+        for read_row, cs in cols_read.items():
+            others = [c for c in cs if c != col]
+            src = (sheet, read_row, min(others, key=lambda c: (abs(c - col), c))) if others else None
+            reads[(sheet, row, shape, read_row)].append((ck, src))
+    out: dict[CellKey, tuple[CellKey, CellKey]] = {}
+    for (sheet, _, _, read_row), hits in reads.items():
+        own = sum(src is None for _, src in hits)
+        off = [(ck, src) for ck, src in hits if src is not None]
+        if not off or own < 2 or own < 3 * len(off):
+            continue
+        for ck, src in off:
+            mine = (sheet, read_row, ck[2])
+            if ck not in out and mine in cells and cells[mine].vtype != "text":
+                out[ck] = (src, mine)
+    return out
+
+
+def _row_backed(parsed: dict[CellKey, ParsedFormula], ck: CellKey, read_col: int) -> bool:
+    """Whether another formula of ck's column, written like it, reads column read_col on its own row: the evidence
+    _row_mismatches has for ck, counted among formulas of its kind only."""
+    sheet, _, col = ck
+    shape = _shape(parsed[ck])
+    return any(other != ck and other[0] == sheet and other[2] == col and _shape(pf) == shape
+               and any(via == "direct" and ref.is_cell and ref.sheet == sheet and ref.c1 == read_col
+                       and ref.r1 == other[1] for ref, via in pf.refs)
+               for other, pf in parsed.items())
 
 # Functions that take the cells of a plain range one by one: a value left out of the range is lost to the result.
 AGGREGATES = frozenset({"SUM", "AVERAGE", "MIN", "MAX", "COUNT", "PRODUCT", "SUBTOTAL"})

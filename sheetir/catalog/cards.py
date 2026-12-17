@@ -91,10 +91,13 @@ def rule_card(card_id: str, sql_name: str, tables: list[CleanTable], family: Tab
         bits = [display]
         if unit:
             bits.append(f"unit {unit}")
-        if c.sample_values and not family:
+        labels = [] if family else c.labels
+        if labels:
+            bits.append(_values(labels))
+        elif c.sample_values and not family:
             bits.append("e.g. " + ", ".join(c.sample_values[:3]))
         col_descs.append(ColumnDesc(name=c.name, description="; ".join(bits), unit=unit, dtype=c.dtype,
-                                    display_name=display))
+                                    display_name=display, labels=labels))
     words = [title, *sheets, *(c.display_name for c in cols), *(t.spec.title or "" for t in tables)]
     keywords = list(dict.fromkeys(w for w in words if w))[:40]
     sources = [{"sheet": t.spec.sheet, "range": t.spec.range, "table_id": t.table_id, "title": t.spec.title,
@@ -104,6 +107,10 @@ def rule_card(card_id: str, sql_name: str, tables: list[CleanTable], family: Tab
                        time_coverage=time_coverage, row_count=row_count, sample_rows=sample_rows, sources=sources,
                        relations=relations, keywords=keywords, warnings=warnings,
                        low_confidence=any(t.spec.low_confidence for t in tables))
+
+
+def _values(labels: list[str]) -> str:
+    return "one row each: " + " | ".join(labels)
 
 
 class _ColText(BaseModel):
@@ -132,10 +139,12 @@ def llm_describe(card: CatalogCard, llm) -> CatalogCard:
     lang = language([c.display_name or c.name for c in card.columns] + [card.title])
     cols = "\n".join(f"{c.name} | {c.display_name} | {c.dtype} | {c.unit or '-'}" for c in card.columns)
     sample = json.dumps(card.sample_rows[:5], ensure_ascii=False, default=str)
+    named = next((c for c in card.columns if c.labels), None)
+    rows = f"All rows, by {named.name}: {' | '.join(named.labels)}\n" if named else ""
     user = (f"Sheet name(s): {', '.join(s['sheet'] for s in card.sources[:12])}\n"
             f"Title above table: {card.title}\nRows: {card.row_count}\n"
             f"Columns (name | display name | type | unit):\n{cols}\n"
-            f"Sample rows:\n{sample}\nTime coverage: {card.time_coverage or '-'}\n"
+            f"Sample rows:\n{sample}\n{rows}Time coverage: {card.time_coverage or '-'}\n"
             f"Known relations: {'; '.join(card.relations) or '-'}\n"
             f"Notes: {'; '.join(card.warnings) or '-'}")
     try:
@@ -143,8 +152,11 @@ def llm_describe(card: CatalogCard, llm) -> CatalogCard:
                            {"role": "user", "content": user}], CardText, name="catalog_card")
     except Exception:  # noqa: BLE001 - the rule-written card is a fine fallback
         return card
-    written = {x.name: x.description for x in r.columns if x.description.strip()}
-    columns = [c.model_copy(update={"description": written.get(c.name, c.description)}) for c in card.columns]
+    written = {x.name: x.description.strip() for x in r.columns if x.description.strip()}
+    # the values of a column that names the rows stay on the card whatever the model wrote about it
+    columns = [c.model_copy(update={"description": (f"{written[c.name].rstrip('.')}; {_values(c.labels)}" if c.labels
+                                                    else written[c.name]) if c.name in written else c.description})
+               for c in card.columns]
     keywords = list(dict.fromkeys([*r.keywords[:10], *card.keywords]))[:50]
     return card.model_copy(update={"title": r.title.strip() or card.title,
                                    "description": r.description.strip() or card.description,

@@ -537,7 +537,7 @@ def export_record(pid: str, ref: str, by: str | None = None):
         if src.suffix.lower() not in fixes.EDITABLE:
             raise HTTPException(400, "only .xlsx / .xlsm files can be exported with changed values")
         try:
-            data = fixes.apply(src, edits) if edits else src.read_bytes()
+            data = fixes.apply(src, edits, folder / "ir.db") if edits else src.read_bytes()
         except (ValueError, KeyError) as exc:
             raise HTTPException(400, str(exc)) from exc
         h.event(rec["id"], "exported", who(by))
@@ -741,7 +741,7 @@ def approve(pid: str, ref: str, req: ByRequest | None = None):
             projects.follow(web.data_dir(), rec["workbook"], res["id"])
             return {"workbook": res["id"], "duplicate": res["duplicate"]}
         src = _editable(rec["workbook"])
-        data = fixes.apply(src, rec["changes"])
+        data = fixes.apply(src, rec["changes"], web._db_path(rec["workbook"]))
         res = web._ingest(data, provenance.read(web._folder(rec["workbook"]))["name"])
         if res.get("failed"):
             raise HistoryError(422, f"the corrected workbook could not be parsed: {res.get('error')}")

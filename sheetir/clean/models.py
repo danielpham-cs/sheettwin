@@ -18,6 +18,7 @@ class ColumnSpec(BaseModel):
     null_ratio: float
     distinct_count: int
     sample_values: list[str]        # at most 5
+    labels: list[str] = []          # every value, in row order, when the column names the rows of a short table
     source_col: int | None = None   # Excel column number; None for a column the pipeline added (section)
 
 

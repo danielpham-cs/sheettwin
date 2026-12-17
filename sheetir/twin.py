@@ -52,7 +52,8 @@ def _show(v) -> str:
 # ---------------------------------------------------------------- V1 ------------------------------------------------
 
 def run_v1(twin: Twin) -> dict:
-    """Compare the twin with the values Excel saved. Only translated cells with a saved value are compared."""
+    """Compare the twin with the values Excel saved. Only translated cells with a saved value are compared: a cell
+    edited in SheetTwin and the formulas that read it have none (sheetir.fixes.apply removes them)."""
     targets = [ck for ck in twin.order if twin.groups[twin.group_of[ck]].status == "translated"]
     with_baseline = [ck for ck in targets if twin.baseline.get(ck) is not None]
     out = {"cells": len(targets), "with_baseline": len(with_baseline), "groups": {}, "mismatches": []}
@@ -87,7 +88,9 @@ def run_v1(twin: Twin) -> dict:
         end_to_end={"checked": n, "passed": n - failed_e2e},
         status="passed" if not failed_iso and not failed_e2e else "failed",
         summary=f"{n - failed_iso}/{n} cells match Excel cell by cell, {n - failed_e2e}/{n} when the whole "
-                "workbook is computed from its inputs",
+                "workbook is computed from its inputs" + (
+                    f"; {len(targets) - n} more have no value saved by Excel and are not compared"
+                    if len(targets) > n else ""),
     )
     return out
 

@@ -80,6 +80,15 @@ def test_cells_that_cannot_follow_a_change_say_so(tmp_path):
         eng.goal_seek("S!B2", 100, "S!A2")
 
 
+def test_search_finds_cells_by_several_words_in_any_order(db):
+    eng = Engine(db)
+    cells = lambda q: [t["cell"] for t in eng.catalog(q)["targets"]]  # noqa: E731
+    one = cells("cost")
+    assert "Calc!D2" in one
+    assert cells("cost calc") == one and cells("calc  COST") == one  # no cell id or label holds 'cost calc' as written
+    assert cells("cost nowhere") == []
+
+
 def test_sensitivity_ranks_inputs_by_how_far_the_target_moves(db):
     r = Engine(db).sensitivity("Calc!D5", step=0.1)
     assert r["target"]["value"] == 36.5

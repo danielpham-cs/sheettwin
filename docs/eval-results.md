@@ -1,7 +1,9 @@
 # Kết quả đánh giá
 
 > Chạy ngày 2026-11-04 với `gpt-5.4-mini` (OpenAI), theo §11 của [`excel-agent-system-design.md`](excel-agent-system-design.md).
-> Dữ liệu là workbook **sinh tự động** (`eval/generator`), chưa có file thật. Chưa có số đo cho model local trên Intel Arc.
+> Dữ liệu là workbook **sinh tự động** (`eval/generator`), chưa có file thật. Bộ đánh giá này chưa chạy lại với model
+> local trên Intel Arc; tốc độ và thời gian trả lời của model local đo ở
+> [`deploy/intel-cloud`](../deploy/intel-cloud/README.md).
 
 Tái tạo:
 
@@ -67,4 +69,5 @@ lỗi gọi model); trên 142 câu chạy được, B1 đạt 76.8%. B0 chỉ ch
 - Chỉ có **một kiểu công ty** (chuỗi bán lẻ, tiếng Việt), do chính hệ thống sinh ra. Cần thêm file thật đã ẩn danh.
 - LLM fallback cho detect chưa được đo: mọi bảng sinh ra đều được luật tìm thấy.
 - Câu hỏi sinh theo mẫu, nên 100% ở đây không có nghĩa là 100% trên câu hỏi tự do của người dùng.
-- Mới đo với một model cloud. Model local (Qwen trên Intel Arc) cần chạy lại `bench/m0_runtime.py` và eval này.
+- Độ chính xác mới đo với một model cloud. Model local (Qwen3.6-35B-A3B trên 2× Intel Arc Pro B70) đã chạy và đã đo
+  tốc độ (86 token/s, xem [`deploy/intel-cloud`](../deploy/intel-cloud/README.md)), nhưng chưa chạy lại eval này.

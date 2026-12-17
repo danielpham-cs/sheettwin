@@ -110,3 +110,38 @@ def test_periods_take_one_form_across_a_family():
     assert _same_form(["2026-01", "02", "03", None]) == ["2026-01", "2026-02", "2026-03", None]
     assert _same_form(["2025-01", "2026-01", "03"]) == ["2025-01", "2026-01", "03"]  # two years: left as they are
     assert _same_form(["01", "02"]) == ["01", "02"]
+
+
+def test_card_lists_the_rows_of_a_short_table_and_keeps_them_when_the_model_writes_it(tmp_path):
+    from openpyxl import Workbook
+
+    from sheetir.catalog.cards import CardText, _ColText
+
+    wb = Workbook()
+    for row in [("Line", "2023", "2024"), ("Net sales", 10, 12), ("Raw material", 4, 5), ("Labor", 2, 2),
+                ("Gross profit", 4, 5)]:
+        wb.active.append(row)
+    wb.save(tmp_path / "s.xlsx")
+    build_ir(tmp_path / "s.xlsx", tmp_path / "ir.db", verify=False)
+
+    class Model:  # describes every column in its own words, and sees the row names
+        model = "test"
+
+        def map(self, fn, items):
+            return [fn(x) for x in items]
+
+        def chat_json(self, messages, schema, name=None):
+            self.seen = messages[-1]["content"]
+            return CardText(title="Income statement", description="Lines of an income statement.", keywords=["income"],
+                            columns=[_ColText(name="line", description="The line item."),
+                                     _ColText(name="c_2023", description="Figures for 2023.")])
+
+    llm = Model()
+    h = build_catalog(tmp_path / "ir.db", tmp_path, llm=llm)
+    (card,) = h.cards
+    line = next(c for c in card.columns if c.name == "line")
+    assert line.labels == ["Net sales", "Raw material", "Labor", "Gross profit"]
+    assert line.description == "The line item; one row each: Net sales | Raw material | Labor | Gross profit"
+    assert "All rows, by line: Net sales | Raw material | Labor | Gross profit" in llm.seen
+    assert [c.card_id for c, _ in h.search("raw material")][:1] == [card.card_id]
+    assert next(c for c in card.columns if c.name == "c_2023").labels == []

@@ -421,15 +421,18 @@ function excelCell(look: Look, grid: Grid, frame: Frame, ri: number, ci: number,
     css.background ??= "#fff";
   }
   // Text runs on over empty cells to its right, as far as the next cell with a value (Excel clips it there).
+  // "Center across selection" (centerContinuous) centers it over the empty cells after it that are set the same way.
   let spill: number | undefined;
-  if (kind === "text" && !formula && out.text && !style?.wrap && css.textAlign === "left" && !merged) {
+  const across = style?.h === "centerContinuous";
+  if (kind === "text" && !formula && out.text && !style?.wrap && (css.textAlign === "left" || across) && !merged) {
     const empty = (cc: number) => {
       const next = grid.byPos.get(`${r}:${cc}`);
       // a formula stops it even when its result is empty text, as in Excel
-      return (!next || (!hasValue(next) && next.vtype !== "formula")) && !look.covered.has(`${r}:${cc}`) && !look.anchors.has(`${r}:${cc}`);
+      return (!next || (!hasValue(next) && next.vtype !== "formula")) && !look.covered.has(`${r}:${cc}`) && !look.anchors.has(`${r}:${cc}`)
+        && (!across || look.style(r, cc)?.h === "centerContinuous");
     };
     let w = look.colPx(c), k = ci + 1;
-    while (k < cols.length && k < ci + 16 && empty(cols[k]) && frame.left.has(cols[k]) === frame.left.has(c)) { w += look.colPx(cols[k]); k++; }
+    while (k < cols.length && k < ci + (across ? 64 : 16) && empty(cols[k]) && frame.left.has(cols[k]) === frame.left.has(c)) { w += look.colPx(cols[k]); k++; }
     if (k > ci + 1) spill = w - 6;
   }
   return { css, text: out.text, rowSpan: rs, colSpan: cs, spill, formula };
@@ -500,7 +503,7 @@ function ExcelGridCell({ xl, cell, severity, selected, precedent, inGroup, inSel
   return (
     <td className={cls || undefined} style={style} rowSpan={xl.rowSpan > 1 ? xl.rowSpan : undefined} colSpan={xl.colSpan > 1 ? xl.colSpan : undefined}
       data-id={cell?.cell_id} data-sel={(!cell && selected) || undefined} title={cell ? cell.semantic || cell.a1 : undefined} onClick={onClick}>
-      {xl.spill ? <div style={{ width: xl.spill, overflow: "hidden" }}>{xl.text}</div> : xl.text}
+      {xl.spill ? <div style={{ width: xl.spill, overflow: "hidden", whiteSpace: "nowrap" }}>{xl.text}</div> : xl.text}
     </td>
   );
 }
@@ -541,7 +544,7 @@ function whereText(t: ReturnType<typeof useI18n>["t"], c: SheetCell, sd: SheetDa
   if (c.row <= (tb.header_row ?? 0)) return w.header(tb.name, f?.name ?? null);
   if (c.row === tb.total_row) return w.total(tb.name, f?.name ?? null);
   const key = tb.key_col ? sd.cells.find((x) => x.row === c.row && x.col === tb.key_col) : undefined;
-  return w.body(tb.name, key ? `“${fmt(shown(key))}”` : String(c.row), f?.name ?? colName(c.col), f?.kind === "derived");
+  return w.body(tb.name, key ? `“${fmt(shown(key)).trim()}”` : String(c.row), f?.name ?? colName(c.col), f?.kind === "derived");
 }
 
 /** A formula cell's value in the inspector, saying where it comes from when Excel saved none. */

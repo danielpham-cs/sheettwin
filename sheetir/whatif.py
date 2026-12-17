@@ -320,12 +320,17 @@ class Engine:
     def catalog(self, query: str | None = None, limit: int = 200) -> dict:
         """Cells a what-if screen offers. inputs: constants a scenario can change (labelled ones first, then those
         SheetIR found to be inputs; with `query`, any constant whose id or label contains it). targets: formula cells
-        to analyze (the key outputs first; with `query`, any formula cell whose id or label contains it)."""
+        to analyze (the key outputs first; with `query`, any formula cell whose id or label contains it). A query of
+        several words also finds the cells whose id and label hold every one of them, in any order."""
         q = (query or "").strip().lower()
         tw = self.twin
+        words = q.split()
 
         def hit(ck) -> bool:
-            return q in self.cell_id(ck).lower() or q in str(self.label(ck) or "").lower()
+            name = f"{self.cell_id(ck)} {self.label(ck) or ''}".lower()
+            # several words: each one somewhere in the name, in any order ("net income 2024 q1" finds
+            # statement["NET INCOME ATTRIBUTABLE TO ..."]._2024_q1)
+            return q in name or (len(words) > 1 and all(w in name for w in words))
 
         if q:
             inputs = [ck for ck in tw.constants if hit(ck)]
