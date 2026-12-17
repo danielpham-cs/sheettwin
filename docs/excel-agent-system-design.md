@@ -79,7 +79,10 @@ Cho một workbook `W = {S₁…S_N}` (N có thể tới hàng trăm tab) chứa
 | Latency mục tiêu | Ingestion: ≤ 2 phút cho workbook 100 tab. Query: p50 ≤ 15s, p95 ≤ 45s |
 | Kích thước file | MVP: ≤ 50MB, ≤ 300 tab, ≤ 1M ô có dữ liệu |
 
-> ⚠️ Chưa xác minh: runtime nào trên GPU Intel (OpenVINO, llama.cpp SYCL/Vulkan, vLLM XPU) hỗ trợ kiến trúc lai của Qwen3.5. Đây là việc đầu tiên của M0.
+> Bảng trên là ràng buộc lúc thiết kế. Thực tế triển khai (2026-11): **2× Intel Arc Pro B70**, model
+> **Qwen3.6-35B-A3B FP8** (37.5 GB, chia hai card bằng tensor parallel), runtime **vLLM 0.33 cho Intel XPU** với XPU
+> graph, 86 token/s. Bản quantize 4-bit (AWQ int4) lỗi kernel MoE trên XPU nên không dùng; llama.cpp SYCL chạy được
+> trên một card. Số đo từng backend ở [`deploy/intel-cloud`](../deploy/intel-cloud/README.md).
 
 ---
 
@@ -908,7 +911,8 @@ Thứ tự ưu tiên khi thiếu thời gian: M0 → M1 → M4 (bản đơn gi�
 
 ## 14. Câu hỏi còn mở
 
-1. Runtime inference nào trên Intel Arc Pro B70 (OpenVINO / llama.cpp / vLLM XPU)? → quyết định ở M0.
+1. Runtime inference nào trên Intel Arc Pro B70 (OpenVINO / llama.cpp / vLLM XPU)? → **đã quyết định: vLLM 0.33 XPU**
+   trên hai card, llama.cpp SYCL làm phương án một card (xem [`deploy/intel-cloud`](../deploy/intel-cloud/README.md)).
 2. Model embedding nào? → chọn ở M0 theo hỗ trợ của runtime.
 3. Có cần chuyển wide→long (cột tháng → dòng) ở bước clean không? → quyết định sau khi có eval.
 4. Có cần xử lý pivot table không, hay chỉ cảnh báo? → hỏi người dùng mục tiêu.

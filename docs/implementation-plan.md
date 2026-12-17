@@ -25,7 +25,7 @@ Giữ nguyên, không đụng: parse công thức, issues/fixes, audit report, v
 
 | Giai đoạn | Trạng thái | Ghi chú |
 |---|---|---|
-| GĐ0 Nền móng | ✅ (0.4 chờ máy Intel Arc) | `bench/m0_runtime.py` đã chạy với OpenAI; chưa có số đo cho model local |
+| GĐ0 Nền móng | ✅ | Runtime trên Intel Arc đã chọn và đo: vLLM 0.33 XPU, Qwen3.6-35B-A3B FP8 trên 2× Arc Pro B70, 86 token/s ([`deploy/intel-cloud`](../deploy/intel-cloud/README.md)). `bench/m0_runtime.py` mới chạy với OpenAI |
 | GĐ1 Clean → DuckDB | ✅ | `sheetir/clean/`, `refine_spec` (header tầng 2 bị đọc thành data, dòng tổng trước ghi chú) |
 | GĐ2 Agent MVP (M1) | ✅ | M1: 20/20 câu đúng (mục tiêu ≥ 70%) |
 | GĐ3 Families + Relations | ✅ | Gộp tab theo kỳ, đổi tên cột theo vị trí, quy đổi đơn vị tiền, một dạng `period` cho cả family |
@@ -55,7 +55,7 @@ Khác spec thêm (ngoài bảng ở trên):
 | 0.1 | `config/settings.yaml` + `Settings` (pydantic) theo §10; biến môi trường cũ (`OPENAI_*`, `SHEETIR_LLM_MODEL`) vẫn ghi đè được | `sheetir/config.py` | Test load config, mặc định khi thiếu file | ✅ `tests/test_config.py` |
 | 0.2 | `LLMClient`: `chat()`, `chat_json(schema=Pydantic \| dict)`, retry khi JSON sai schema, parse khối `{…}` cuối khi không có structured output, tham số thinking, semaphore, log `.logs/llm.jsonl` | `sheetir/llm.py` | Unit test với transport giả | ✅ `tests/test_llm.py` |
 | 0.3 | Offline: model local mặc định, endpoint ngoài mạng nội bộ bị chặn trừ khi `allow_remote`; `HF_HUB_OFFLINE`/`TRANSFORMERS_OFFLINE` | `config.py`, `.env.example` | Không API key vẫn chạy với server local | ✅ |
-| 0.4 | Script M0: tokens/s, structured output, tắt thinking, song song, embedding local, kiểm tra mạng | `bench/m0_runtime.py` | Kết quả trên máy Intel Arc ghi vào `docs/` | 🟡 Script xong; **chờ chạy trên máy Intel Arc** |
+| 0.4 | Script M0: tokens/s, structured output, tắt thinking, song song, embedding local, kiểm tra mạng | `bench/m0_runtime.py` | Kết quả trên máy Intel Arc ghi vào `docs/` | 🟡 Script xong. Model local đã chạy trên 2× Intel Arc Pro B70 và đã đo tốc độ trên bốn backend ([`deploy/intel-cloud`](../deploy/intel-cloud/README.md)); kết quả của chính script này trên máy đó chưa ghi vào `docs/` |
 | 0.5 | Dependency: `duckdb`, `sqlglot`, `pydantic`, `pyyaml`, `unidecode`, `rank-bm25` (embedding optional) | `pyproject.toml` | `uv sync` sạch | ✅ |
 
 ## GĐ1 — Clean → DuckDB (§6.4)
@@ -158,7 +158,8 @@ GĐ5 chen vào bất cứ lúc nào, ưu tiên khi eval cho thấy detect là đ
 
 ## Rủi ro
 
-- **M0 chưa xác minh:** backend Intel có thể chưa chạy được Qwen3.5 → dùng model dự phòng; code chỉ phụ thuộc API
-  OpenAI-compatible.
+- **Runtime trên Intel (đã xử lý):** Qwen3.6-35B-A3B FP8 chạy được trên vLLM 0.33 XPU với hai card Arc Pro B70; bản
+  AWQ int4 lỗi kernel MoE trên XPU, và vLLM 0.26 chỉ chạy eager (3.5 token/s). Code chỉ phụ thuộc API
+  OpenAI-compatible, nên đổi backend không đổi code.
 - **DuckDB + SQLite song song:** phải rebuild `data.duckdb` mỗi lần re-parse (user sửa bảng, áp fix).
 - **Prompt hiện tối ưu cho zh/en:** thêm tiếng Việt cần eval lại.

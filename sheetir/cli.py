@@ -1,4 +1,4 @@
-"""Command line: sheetir sample | build | trace | sql | twin | serve."""
+"""Command line: sheetir sample | build | trace | sql | twin | serve | mcp."""
 
 from __future__ import annotations
 
@@ -123,6 +123,16 @@ def _cmd_serve(args) -> int:
     return 0
 
 
+def _cmd_mcp(args) -> int:
+    from .mcp_server import serve
+
+    if args.http:  # stdio keeps stdout for the protocol
+        print(f"SheetTwin MCP server: http://{args.host}:{args.port}/mcp  (data dir: {Path(args.data).resolve()})",
+              file=sys.stderr)
+    serve(args.data, args.http, args.host, args.port)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
@@ -169,6 +179,13 @@ def main(argv: list[str] | None = None) -> int:
     w.add_argument("--port", type=int, default=8765)
     w.add_argument("--data", default="data", help="where uploads and SheetIR databases are kept")
     w.set_defaults(fn=_cmd_serve)
+
+    m = sub.add_parser("mcp", help="serve the parsed workbooks to MCP clients (read-only tools; needs `pip install mcp`)")
+    m.add_argument("--data", default="data", help="the data directory of `sheetir serve`")
+    m.add_argument("--http", action="store_true", help="streamable HTTP instead of stdio")
+    m.add_argument("--host", default="127.0.0.1")
+    m.add_argument("--port", type=int, default=8770)
+    m.set_defaults(fn=_cmd_mcp)
 
     args = p.parse_args(argv)
     return args.fn(args)

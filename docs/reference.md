@@ -12,9 +12,45 @@
 | `sheetir sql DB QUERY` | Run SQL against an IR database |
 | `sheetir twin DB\|XLSX [-o model.py] [--xlsx] [--scenarios N] [--seed] [--max-cells N] [--no-v2]` | Translate the formulas to Python and verify them (V1 against Excel's saved values, V2 against pycel); results go into the database, `-o` writes the twin as a module. Exits with code 1 if a check fails |
 | `sheetir serve [--host] [--port] [--data]` | Start the web UI |
+| `sheetir mcp [--data] [--http] [--host] [--port]` | Serve the parsed workbooks to MCP clients (see below) |
 
 `python -m sheetir ...` works as well, and is the way to run it where Windows application control blocks the
 `sheetir.exe` launcher that `pip` / `uv` create.
+
+## MCP server
+
+`sheetir mcp` gives any [Model Context Protocol](https://modelcontextprotocol.io) client (Claude Desktop, Claude
+Code, an IDE agent) the tools the built-in chat agent has, over the workbooks in a data directory that `sheetir serve`
+has already parsed (`sheetir/mcp_server.py`). It needs the `mcp` package, which SheetTwin itself does not depend on:
+`pip install mcp`.
+
+```bash
+python -m sheetir mcp --data data                      # stdio: the client starts the server
+python -m sheetir mcp --data data --http --port 8770   # streamable HTTP at http://127.0.0.1:8770/mcp
+```
+
+For a client that takes a JSON configuration:
+
+```json
+{"mcpServers": {"sheettwin": {"command": "python", "args": ["-m", "sheetir", "mcp", "--data", "C:/path/to/data"]}}}
+```
+
+| Tool | Returns |
+|---|---|
+| `list_workbooks` | The parsed workbooks with their ids |
+| `workbook_overview(workbook)` | Sheets, tables, counts, parse and twin status, issues by severity and kind |
+| `list_issues(workbook, severity?, kind?, limit?)` | The audit's issues, each with its cell, formula and name |
+| `trace_cell(cell, workbook, depth?)` | A cell's formula and, level by level, the cells it is calculated from |
+| `search_tables(query, workbook)`, `describe_table(table, workbook)` | The catalog of clean tables |
+| `run_sql(sql, workbook)` | One guarded, read-only `SELECT` over the clean tables |
+| `model_cells(workbook, query?)` | Labelled inputs and key outputs of the twin |
+| `what_if(changes, workbook, outputs?)`, `sensitivity(target, workbook, …)`, `goal_seek(target, goal, changing, workbook)` | Computed by the Python twin, each result with how far it can be trusted |
+
+`workbook` is an id or a file name (with or without its extension); it may be left out when the directory holds one
+workbook. Everything is read-only: databases are opened read-only, what-if runs in memory and is not recorded in a
+project's history, and there is no tool that proposes or applies a change. With users separated, point `--data` at one
+user's folder (`data/users/<e-mail>`). The HTTP transport has no sign-in of its own: keep it on `127.0.0.1` or behind
+a gateway.
 
 ## HTTP API
 
