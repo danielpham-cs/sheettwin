@@ -1,0 +1,94 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>SheetTwin on two Intel Arc Pro B70 cards</title>
+<style>
+  @font-face { font-family: Hand; font-weight: 300 800; src: url(fonts/ShantellSans.ttf); }
+  html, body { margin: 0; background: #ffffff; }
+  svg text { font-family: Hand, 'Comic Sans MS', sans-serif; white-space: pre; }
+</style>
+</head>
+<body>
+<svg id="fig" xmlns="http://www.w3.org/2000/svg" width="1280" height="612"></svg>
+<script src="rough.js"></script>
+<script src="lib.js"></script>
+<script src="kit.js"></script>
+<script>
+// Everything on one workstation: the app on the CPU, the model across two cards (README "Running on Intel Arc Pro B70").
+// Canvas 1280 wide; no text under 19 px, headings 24 px or more.
+const W = 1280, H = 612;
+
+function draw() {
+  mk('rect', { x: 0, y: 0, width: W, height: H, fill: '#ffffff' });
+  text(24, 48, 'Everything on one machine', { size: 27, weight: 700, fill: TEAL });
+
+  // ---- the workstation
+  const bx = 24, by = 88, bw = 1044, bh = 424;
+  box(bx, by, bw, bh, { fill: PAPER, stroke: INK, sw: 2.6, r: 24, rough: 0.9 });
+  box(bx + 30, by - 22, 236, 44, { fill: '#ffffff', stroke: INK, sw: 2, r: 12, rough: 0.7 });
+  text(bx + 148, by + 8, 'One workstation', { size: 23, weight: 700, anchor: 'middle' });
+  const flow = { stroke: TEAL, sw: 2, rough: 0.7 };
+
+  // ---- the browser
+  const wx = 50, wy = 240, ww = 150, wh = 116;
+  person(wx + ww / 2 - 17, wy - 58, INK, 1.4);
+  box(wx, wy, ww, wh, { fill: '#ffffff', stroke: INK, sw: 1.9, r: 10 });
+  line(wx, wy + 26, wx + ww, wy + 26, { sw: 1.5, rough: 0.5 });
+  [0, 1, 2].forEach((i) => oval(wx + 16 + i * 15, wy + 13, 7, 7, { fill: GREY, stroke: GREY, sw: 1, rough: 0.3 }));
+  text(wx + ww / 2, wy + 64, 'Browser', { size: 23, weight: 700, anchor: 'middle' });
+  fit(wx + ww / 2, wy + 94, 'you ask here', { size: 20, fill: DIM, anchor: 'middle', max: ww - 14 });
+
+  // ---- SheetTwin, on the CPU
+  const sx = 246, sy = 146, sw = 252, sh = 304;
+  arrow([[wx + ww + 6, wy + wh / 2], [sx - 7, wy + wh / 2]], flow);
+  box(sx, sy, sw, sh, { fill: MINT, stroke: TEAL, sw: 2.3, r: 14 });
+  sheetIcon(sx + 18, sy + 16, 40);
+  text(sx + 68, sy + 50, 'SheetTwin', { size: 28, weight: 700, fill: TEAL });
+  ['reads the file', 'finds the mistakes', 'recalculates', 'runs the agent'].forEach((s, i) => {
+    const y = sy + 98 + i * 30;
+    oval(sx + 27, y - 7, 7, 7, { fill: TEAL, stroke: TEAL, sw: 1, rough: 0.3 });
+    fit(sx + 42, y, s, { size: 20, max: sw - 56 });
+  });
+  chip(sx + 26, sy + 232, DIM);
+  box(sx + 66, sy + 228, 164, 40, { fill: '#ffffff', stroke: DIM, sw: 1.6, r: 9 });
+  text(sx + 148, sy + 255, 'on the CPU', { size: 21, weight: 700, anchor: 'middle' });
+
+  // ---- the model, across the two cards
+  const mx = 606, my = 118, mw = 434, mh = 128;
+  arrow2([[sx + sw + 8, my + 96], [mx - 8, my + 76]], flow);
+  box(mx, my, mw, mh, { fill: LILAC, stroke: EDGE.lilac, sw: 2.2, r: 14 });
+  text(mx + 18, my + 42, 'The AI model', { size: 26, weight: 700, fill: PURPLE });
+  sticker(mx + mw - 74, my + 34, '37.5 GB', { rot: 4, size: 21 });
+  para(mx + 18, my + 78, ['Qwen3.6-35B-A3B, an open model,', 'served by vLLM for Intel XPU'], { max: mw - 30 });
+
+  const gy = 334, gh = 104, gw = 200, g1 = 618, g2 = 840;
+  arrow([[g1 + 14, my + mh + 5], [g1 + 14, gy - 7]], { stroke: PURPLE, sw: 2, rough: 0.6 });
+  arrow([[g2 + gw - 14, my + mh + 5], [g2 + gw - 14, gy - 7]], { stroke: PURPLE, sw: 2, rough: 0.6 });
+  para((g1 + g2 + gw) / 2, my + mh + 36, ['too big for one card,', 'so it is split across both'], { anchor: 'middle', max: 2 * gw + 22 - 80 });
+  gpu(g1, gy, gw, gh, 'Arc Pro', 'B70 #1', '32 GB');
+  gpu(g2, gy, gw, gh, 'Arc Pro', 'B70 #2', '32 GB');
+  fit((g1 + g2 + gw) / 2, gy + gh + 44, 'only the model uses the two cards', { size: 20, fill: DIM, anchor: 'middle', max: 2 * gw + 22 });
+
+  // ---- nothing leaves
+  const cx = 1168;
+  cloud(cx, 184, 84);
+  cross(cx - 36, 184 - 44, 72, RED, 5);
+  para(cx, 266, ['no outside', 'AI service'], { anchor: 'middle', max: 170, weight: 700 });
+  padlock(bx + bw, 450, 46);
+  para(bx + bw + 38, 428, ['nothing', 'leaves the', 'machine'], { max: 150, weight: 700, fill: TEAL });
+
+  // ---- three facts
+  const facts = [['86 tokens per second', LEMON, EDGE.lemon, -1.5], ['an answer in 2.3 to 6.2 s', MINT, EDGE.mint, 1.2], ['works offline', SKY, EDGE.sky, -1]];
+  const ws = facts.map(([s]) => width(s, { size: 22, weight: 700 }) + 44), gap = 40;
+  let x = (W - ws.reduce((a, b) => a + b, 0) - gap * 2) / 2;
+  facts.forEach(([s, fill, stroke, rot], i) => {
+    sticker(x + ws[i] / 2, 562, s, { fill, stroke, rot });
+    x += ws[i] + gap;
+  });
+}
+
+ready(draw);
+</script>
+</body>
+</html>

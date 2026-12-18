@@ -1,0 +1,267 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>SheetTwin: the agent and its environment</title>
+<style>
+  @font-face { font-family: Hand; font-weight: 300 800; src: url(fonts/ShantellSans.ttf); }
+  html, body { margin: 0; background: #ffffff; }
+  svg text { font-family: Hand, 'Comic Sans MS', sans-serif; white-space: pre; }
+</style>
+</head>
+<body>
+<svg id="fig" xmlns="http://www.w3.org/2000/svg" width="1280" height="940"></svg>
+<script src="rough.js"></script>
+<script src="lib.js"></script>
+<script>
+// The agent and its environment, told on one real question (README hero).
+// Canvas 1280 wide; no text under 19 px, headings 24 px or more.
+const W = 1280, H = 940;
+
+// text that reports when it is wider than the room it has
+function fit(x, y, s, o = {}) {
+  const el = text(x, y, s, o);
+  if (o.max) {
+    const w = el.getComputedTextLength();
+    if (w > o.max) console.error(`text too wide (${Math.round(w)} > ${o.max}): ${typeof s === 'string' ? s : s.map((p) => p[0]).join('')}`);
+  }
+  return el;
+}
+
+// consecutive pieces of text on one line; returns [{x, w}] of each piece
+function seq(x, y, parts, o = {}) {
+  const out = [];
+  let cx = x;
+  for (const [s, po = {}] of parts) {
+    const el = text(cx, y, s, { ...o, ...po });
+    const w = el.getComputedTextLength();
+    out.push({ x: cx, w });
+    cx += w;
+  }
+  return out;
+}
+
+function num(cx, cy, label, color = PURPLE, r = 17) {     // a numbered circle
+  oval(cx, cy, r * 2, r * 2, { stroke: color, fill: '#ffffff', sw: 1.9, rough: 0.6 });
+  text(cx, cy + 7, String(label), { size: 20, weight: 700, fill: color, anchor: 'middle' });
+}
+
+function warning(x, y, s, color = ORANGE) {                // a warning sign
+  poly([[x + s / 2, y], [x + s, y + s * 0.9], [x, y + s * 0.9]], { stroke: color, fill: '#ffffff', sw: 2.2, rough: 0.7 });
+  line(x + s / 2, y + s * 0.34, x + s / 2, y + s * 0.62, { stroke: color, sw: 3, rough: 0.4 });
+  oval(x + s / 2, y + s * 0.76, 4, 4, { stroke: color, fill: color, sw: 1.5, rough: 0.3 });
+}
+
+function sheetIcon(x, y, s, front = MINT, back = LEAF) {   // two sheets, one over the other: the twin
+  box(x + s * 0.28, y, s * 0.72, s * 0.72, { fill: back, stroke: GREEN, sw: 1.8, r: 5, rough: 0.6 });
+  box(x, y + s * 0.28, s * 0.72, s * 0.72, { fill: front, stroke: TEAL, sw: 2, r: 5, rough: 0.6 });
+  line(x + 4, y + s * 0.52, x + s * 0.72 - 4, y + s * 0.52, { stroke: TEAL, sw: 1.2, rough: 0.5 });
+  line(x + 4, y + s * 0.76, x + s * 0.72 - 4, y + s * 0.76, { stroke: TEAL, sw: 1.2, rough: 0.5 });
+  line(x + s * 0.30, y + s * 0.28 + 3, x + s * 0.30, y + s - 3, { stroke: TEAL, sw: 1.2, rough: 0.5 });
+}
+
+function magnifier(cx, cy, r, color = INK) {
+  oval(cx, cy, r * 2, r * 2, { stroke: color, sw: 2.6, fill: '#e7f5ff', rough: 0.6 });
+  line(cx + r * 0.72, cy + r * 0.72, cx + r * 1.75, cy + r * 1.75, { stroke: color, sw: 4.5, rough: 0.6 });
+}
+
+function robot(cx, top) {   // the agent: a small robot with a magnifying glass
+  line(cx, top + 4, cx, top + 26, { sw: 2.2, rough: 0.5 });
+  oval(cx, top, 15, 15, { fill: '#ffd8a8', stroke: ORANGE, sw: 1.8, rough: 0.6 });
+  box(cx - 60, top + 50, 12, 30, { fill: '#c5f6fa', stroke: TEAL, sw: 1.6, r: 4, rough: 0.5 });      // ears
+  box(cx + 48, top + 50, 12, 30, { fill: '#c5f6fa', stroke: TEAL, sw: 1.6, r: 4, rough: 0.5 });
+  box(cx - 50, top + 26, 100, 78, { fill: '#ffffff', stroke: INK, sw: 2.2, r: 20, rough: 0.7 });       // head
+  oval(cx - 20, top + 58, 13, 16, { fill: INK, stroke: INK, sw: 1, rough: 0.4 });                      // eyes
+  oval(cx + 20, top + 58, 13, 16, { fill: INK, stroke: INK, sw: 1, rough: 0.4 });
+  svg.appendChild(rc.curve([[cx - 15, top + 80], [cx, top + 88], [cx + 15, top + 80]], opts({ sw: 2.2, rough: 0.5 })));
+  line(cx - 8, top + 104, cx - 8, top + 114, { sw: 2, rough: 0.4 });                                   // neck
+  line(cx + 8, top + 104, cx + 8, top + 114, { sw: 2, rough: 0.4 });
+  box(cx - 42, top + 114, 84, 88, { fill: MINT, stroke: TEAL, sw: 2.2, r: 14, rough: 0.7 });           // body
+  box(cx - 22, top + 132, 44, 34, { fill: '#ffffff', stroke: TEAL, sw: 1.4, r: 4, rough: 0.5 });       // a sheet on its chest
+  line(cx - 22, top + 144, cx + 22, top + 144, { stroke: TEAL, sw: 1.1, rough: 0.4 });
+  line(cx - 22, top + 155, cx + 22, top + 155, { stroke: TEAL, sw: 1.1, rough: 0.4 });
+  line(cx - 6, top + 132, cx - 6, top + 166, { stroke: TEAL, sw: 1.1, rough: 0.4 });
+  svg.appendChild(rc.curve([[cx - 42, top + 132], [cx - 64, top + 156], [cx - 58, top + 186]], opts({ sw: 2.4, rough: 0.6 })));  // left arm
+  oval(cx - 58, top + 190, 13, 13, { fill: '#ffffff', stroke: INK, sw: 1.8, rough: 0.5 });
+  svg.appendChild(rc.curve([[cx + 42, top + 134], [cx + 62, top + 126], [cx + 74, top + 104]], opts({ sw: 2.4, rough: 0.6 })));  // right arm, raised
+  line(cx - 18, top + 202, cx - 18, top + 228, { sw: 2.4, rough: 0.5 });                               // legs
+  line(cx + 18, top + 202, cx + 18, top + 228, { sw: 2.4, rough: 0.5 });
+  box(cx - 34, top + 226, 28, 12, { fill: '#c5f6fa', stroke: TEAL, sw: 1.6, r: 5, rough: 0.5 });
+  box(cx + 6, top + 226, 28, 12, { fill: '#c5f6fa', stroke: TEAL, sw: 1.6, r: 5, rough: 0.5 });
+  // the glass, held up towards the notebook
+  line(cx + 76, top + 102, cx + 88, top + 84, { sw: 4.5, rough: 0.5 });
+  oval(cx + 100, top + 64, 46, 46, { stroke: INK, sw: 2.8, fill: '#e7f5ff', rough: 0.6 });
+}
+
+function person(x, y, color = INK) {   // a person with a tick: the one who approves
+  oval(x + 12, y + 7, 13, 13, { stroke: color, sw: 2, fill: '#ffffff', rough: 0.5 });
+  svg.appendChild(rc.curve([[x, y + 30], [x + 3, y + 18], [x + 12, y + 15], [x + 21, y + 18], [x + 24, y + 30]], opts({ stroke: color, sw: 2, rough: 0.5 })));
+}
+
+function chip(x, y, color = INK) {     // a chip: the local machine
+  box(x + 4, y + 4, 22, 22, { stroke: color, sw: 2, fill: '#ffffff', r: 3, rough: 0.5 });
+  for (const d of [9, 15, 21]) {
+    line(x + d, y, x + d, y + 4, { stroke: color, sw: 1.6, rough: 0.3 });
+    line(x + d, y + 26, x + d, y + 30, { stroke: color, sw: 1.6, rough: 0.3 });
+    line(x, y + d, x + 4, y + d, { stroke: color, sw: 1.6, rough: 0.3 });
+    line(x + 26, y + d, x + 30, y + d, { stroke: color, sw: 1.6, rough: 0.3 });
+  }
+}
+
+function draw() {
+  mk('rect', { x: 0, y: 0, width: W, height: H, fill: '#ffffff' });
+
+  // ---- the question
+  box(24, 20, 1232, 58, { fill: CLOUD, r: 16, sw: 1.6 });
+  oval(58, 49, 32, 32, { fill: '#ffffff', sw: 1.8, rough: 0.6 });
+  text(58, 57.5, '?', { size: 24, weight: 700, anchor: 'middle' });
+  fit(88, 58, [['Question:  ', { weight: 700 }], ['Is the 2009 net sales total in this workbook right?', {}]], { size: 25, max: 1150 });
+
+  // ---- the workbook
+  text(28, 122, 'The workbook', { size: 25, weight: 700, fill: TEAL });
+  const sx = 28, sy = 152, sw = 222, rowH = 31, headH = 30;
+  box(sx + 16, sy - 14, sw, headH + 5 * rowH, { fill: '#ffffff', stroke: GREY, sw: 1.3, r: 6 });
+  box(sx + 8, sy - 7, sw, headH + 5 * rowH, { fill: '#ffffff', stroke: GREY, sw: 1.3, r: 6 });
+  box(sx, sy, sw, headH + 5 * rowH, { fill: '#ffffff', stroke: INK, sw: 1.7, r: 6 });
+  rect(sx + 2, sy + 2, sw - 4, headH - 2, { fill: '#d3f9d8', stroke: 'none', rough: 0.4 });
+  rect(sx + 84, sy + headH + 4 * rowH, sw - 86, rowH - 2, { fill: '#ffec99', stroke: 'none', rough: 0.4 });
+  text(sx + sw - 14, sy + 22, '2009', { size: 19, weight: 700, anchor: 'end', fill: GREEN });
+  for (let i = 0; i <= 4; i++) line(sx, sy + headH + i * rowH, sx + sw, sy + headH + i * rowH, { stroke: '#adb5bd', sw: 1.1, rough: 0.5 });
+  line(sx + 84, sy, sx + 84, sy + headH + 5 * rowH, { stroke: '#adb5bd', sw: 1.1, rough: 0.5 });
+  const rows = [['Q1', '12,976'], ['Q2', '20,468'], ['Q3', '24,593'], ['Q4', '25,694'], ['Total', '83,730']];
+  rows.forEach(([a, b], i) => {
+    const y = sy + headH + i * rowH + 22, strong = i === 4 ? 700 : 400;
+    text(sx + 14, y, a, { size: 19, weight: strong });
+    text(sx + sw - 14, y, b, { size: 19, weight: strong, anchor: 'end' });
+  });
+  const cy = sy + headH + 5 * rowH + 34;
+  ['a published income', 'statement: 3,975 cells,', '1,509 formulas'].forEach((s, i) => fit(28, cy + i * 25, s, { size: 19, fill: DIM, max: 262 }));
+
+  // ---- a chatbot on its own
+  const lx = 316;
+  const head = seq(lx, 122, [['A chatbot on its own', { weight: 700, size: 25 }], ['    the model gets the sheet as text', { size: 20, fill: DIM }]]);
+  if (head[1].x + head[1].w > 1250) console.error('lane heading too wide');
+  const by = 140, bh = 108, bw = 246, gap = 28;
+  const steps = [
+    ['Sees numbers only', ['the formulas do not', 'survive the paste']],
+    ['Adds in its head', ['nothing recalculates']],
+    ['Cannot test a fix', ['the workbook is', 'just text to it']],
+  ];
+  steps.forEach(([title, body], i) => {
+    const x = lx + i * (bw + gap);
+    box(x, by, bw, bh, { fill: '#ffffff', stroke: DIM, sw: 1.5, r: 10 });
+    fit(x + 18, by + 34, title, { size: 22, weight: 700, fill: RED, max: bw - 30 });
+    body.forEach((s, k) => fit(x + 18, by + 62 + k * 25, s, { size: 19, fill: DIM, max: bw - 30 }));
+    if (i < 2) arrow([[x + bw + 4, by + bh / 2], [x + bw + gap - 4, by + bh / 2]], { stroke: DIM, sw: 1.6, rough: 0.6 });
+  });
+  const endX = lx + 3 * bw + 2 * gap;                       // right edge of the third step
+  arrow([[endX + 5, by + bh / 2], [endX + 40, by + bh / 2]], { stroke: DIM, sw: 1.6, rough: 0.6 });
+  const vx = endX + 92;                                     // centre of the verdict
+  cross(vx - 20, by + 18, 40, RED, 4);
+  text(vx, by + 96, 'No proof', { size: 23, weight: 700, fill: RED, anchor: 'middle' });
+  arrow([[sx + sw + 22, by + bh / 2], [lx - 6, by + bh / 2]], { stroke: DIM, sw: 1.6, rough: 0.6 });
+
+  // ---- SheetTwin: the notebook
+  const nx = 316, ny = 286, nw = 936, nh = 558;
+  box(nx, ny, nw, nh, { fill: '#c5f6fa', stroke: TEAL, sw: 2.8, r: 20, rough: 0.9 });
+  const pad = 11, mid = nx + nw / 2, pw = nw / 2 - pad - 5;
+  box(nx + pad, ny + pad, pw, nh - 2 * pad, { fill: PAPER, stroke: TEAL, sw: 1.3, r: 12, rough: 0.6 });
+  box(mid + 5, ny + pad, pw, nh - 2 * pad, { fill: PAPER, stroke: TEAL, sw: 1.3, r: 12, rough: 0.6 });
+  [['#d0bfff', PURPLE], ['#ffd8a8', ORANGE], ['#ffec99', '#e67700']].forEach(([f, s], i) =>
+    box(nx + nw - 3, ny + 62 + i * 54, 22, 40, { fill: f, stroke: s, sw: 1.4, r: 5, rough: 0.6 }));
+  line(mid, ny + 64, mid, ny + nh - 8, { stroke: TEAL, sw: 1.4, rough: 0.6 });
+  // title, over the spine
+  box(mid - 136, ny - 2, 272, 62, { fill: '#ffffff', stroke: TEAL, sw: 2.2, r: 16, rough: 0.7 });
+  sheetIcon(mid - 116, ny + 9, 40);
+  text(mid - 62, ny + 42, 'SheetTwin', { size: 34, weight: 700, fill: TEAL });
+
+  const lpx = nx + pad + 16, cw = pw - 32;                  // left page: content x and width
+  const rpx = mid + 5 + 16;                                 // right page: content x
+  text(lpx + cw / 2, ny + 102, 'What it can look at', { size: 25, weight: 700, fill: TEAL, anchor: 'middle' });
+  text(rpx + cw / 2, ny + 102, 'What the agent does', { size: 25, weight: 700, fill: PURPLE, anchor: 'middle' });
+
+  const top = ny + 122;
+  // left page: three things in the environment
+  const c1 = { y: top, h: 112 }, c2 = { y: top + 126, h: 138 }, c3 = { y: top + 278, h: 138 };
+  box(lpx, c1.y, cw, c1.h, { fill: MINT, stroke: '#12b886', sw: 1.6, r: 10 });
+  fit(lpx + 16, c1.y + 34, 'Every cell, with its formula', { size: 21, weight: 700, fill: TEAL, max: cw - 30 });
+  const f = seq(lpx + 16, c1.y + 82, [['BO9', { weight: 700 }], ['    =SUM(BK9:BN9)', {}], ['   ', {}], ['− 1', { weight: 700, fill: RED }]], { size: 25 });
+  oval(f[3].x + f[3].w / 2, c1.y + 73, f[3].w + 30, 46, { stroke: RED, sw: 2.2, rough: 1.2 });
+  if (f[3].x + f[3].w + 22 > lpx + cw) console.error('formula too wide');
+
+  box(lpx, c2.y, cw, c2.h, { fill: SKY, stroke: '#4dabf7', sw: 1.6, r: 10 });
+  fit(lpx + 16, c2.y + 36, 'A twin that recalculates', { size: 21, weight: 700, fill: BLUE, max: cw - 80 });
+  ['every formula as Python,', 'checked against Excel'].forEach((s, i) => fit(lpx + 16, c2.y + 72 + i * 27, s, { size: 20, max: cw - 80 }));
+  sheetIcon(lpx + cw - 62, c2.y + 44, 46, '#ffffff', '#d3f9d8');
+
+  box(lpx, c3.y, cw, c3.h, { fill: PEACH, stroke: '#ff922b', sw: 1.6, r: 10 });
+  fit(lpx + 16, c3.y + 36, 'Mistakes found by rules', { size: 21, weight: 700, fill: ORANGE, max: cw - 30 });
+  ['22 of 28 totals in this column', 'are plain sums. This one is not.'].forEach((s, i) => fit(lpx + 16, c3.y + 72 + i * 27, s, { size: 20, max: cw - 28 }));
+  warning(lpx + cw - 60, c3.y + 12, 42);
+
+  // right page: three steps and the answer
+  const sh = 88, sg = 12;
+  const st = [
+    ['Finds the cell', '“net sales 2009” is BO9: 83,730'],
+    ['Traces the formula', 'the four quarters, minus 1'],
+    ['Tries the fix in a sandbox', '83,730 → 83,731, nothing saved'],
+  ];
+  st.forEach(([title, body], i) => {
+    const y = top + i * (sh + sg);
+    box(rpx, y, cw, sh, { fill: LILAC, stroke: '#9775fa', sw: 1.6, r: 10 });
+    num(rpx + 30, y + sh / 2, i + 1, PURPLE, 17);
+    fit(rpx + 60, y + 36, title, { size: 21, weight: 700, fill: PURPLE, max: cw - 70 });
+    fit(rpx + 60, y + 66, body, { size: 20, max: cw - 70 });
+  });
+  const ay = top + 3 * (sh + sg), ah = c3.y + c3.h - ay;
+  box(rpx, ay, cw, ah, { fill: LEAF, stroke: GREEN, sw: 2.4, r: 10 });
+  check(rpx + 16, ay + 22, 30, GREEN, 4);
+  fit(rpx + 60, ay + 36, 'The total takes 1 off.', { size: 21, weight: 700, max: cw - 70 });
+  fit(rpx + 60, ay + 64, 'As a plain sum it is 83,731.', { size: 21, weight: 700, max: cw - 70 });
+  fit(rpx + 60, ay + 96, 'every number matched to a cell', { size: 19, fill: GREEN, max: cw - 70 });
+
+  // what each step used
+  const a = { stroke: TEAL, sw: 1.8, rough: 0.7 };
+  arrow([[lpx + cw + 5, top + 40], [rpx - 7, top + 40]], a);
+  arrow([[lpx + cw + 5, c1.y + 88], [rpx - 7, top + sh + sg + 34]], a);
+  arrow([[lpx + cw + 5, c2.y + 74], [rpx - 7, top + 2 * (sh + sg) + 40]], a);
+
+  // the workbook goes into the notebook
+  arrow([[sx + sw + 8, sy + headH + 5 * rowH - 22], [nx - 26, ny + 30], [nx - 4, ny + 72]], { stroke: TEAL, sw: 2, rough: 0.7 });
+
+  // ---- the agent
+  robot(136, 520);
+  text(136, 800, 'the agent', { size: 22, weight: 700, fill: PURPLE, anchor: 'middle' });
+
+  // ---- two promises
+  const py = ny + nh + 40;
+  person(nx, py - 24, GREEN);
+  check(nx + 26, py - 22, 13, GREEN, 3);
+  fit(nx + 48, py, [['To change the file, the agent can only propose. ', {}], ['A person approves.', { weight: 700, fill: GREEN }]], { size: 21, max: nw - 50 });
+  chip(nx, py + 12, TEAL);
+  fit(nx + 48, py + 36, [['Runs on your own machine: ', { weight: 700, fill: TEAL }], ['a local model on two Intel Arc Pro B70 cards.', {}]], { size: 21, max: nw - 50 });
+}
+
+(async () => {
+  let font = true;
+  try {
+    await Promise.all([document.fonts.load('400 20px Hand'), document.fonts.load('700 20px Hand')]);
+    await document.fonts.ready;
+    font = document.fonts.check('20px Hand');
+  } catch (e) {
+    font = false;
+  }
+  if (!font) {
+    console.error('the font is missing: save Shantell Sans as fonts/ShantellSans.ttf next to this page (see README.md)');
+  } else {
+    try {
+      draw();
+    } catch (e) {
+      console.error(String(e && e.stack || e));
+    }
+  }
+  window.__done = true;
+})();
+</script>
+</body>
+</html>

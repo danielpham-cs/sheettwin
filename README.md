@@ -4,6 +4,8 @@
 business spreadsheet, explains how every number is calculated, tries a fix before anyone changes anything, and
 answers questions with numbers that are checked, without ever changing the original file.**
 
+![One question about a published income statement, "Is the 2009 net sales total right?", answered two ways. A chatbot on its own sees numbers only, adds in its head and cannot test a fix. The agent in SheetTwin finds cell BO9, traces its formula =SUM(BK9:BN9)-1, tries the fix in a sandbox (83,730 becomes 83,731) and answers with every number matched to a cell; a change to the file is only proposed, for a person to approve](docs/images/agent-environment.png)
+
 A language model alone cannot be trusted with a workbook. Pasted in as text, the workbook shows its values but not
 its formulas, the model cannot recalculate it, and it will state a number it never read. So SheetTwin does not hand
 the model the file. It gives a local model a **working environment** built from the workbook:
@@ -36,19 +38,7 @@ Spreadsheets drive quotes, budgets and decisions, yet nobody checks them the way
 One agent works in a loop: at each step the model picks one tool, SheetTwin runs it and returns the result, and the
 model goes on from there until it can answer (`sheetir/agent/`).
 
-```mermaid
-flowchart LR
-    U["Question"] --> AG["Agent loop<br/>one tool call per step"]
-    AG <--> M["Local LLM<br/>Qwen3.6-35B-A3B FP8<br/>vLLM on 2× Arc Pro B70"]
-    AG <--> L["Look<br/>workbook_map · find_cells<br/>read_range · trace_cell"]
-    AG <--> Q["Query<br/>search_catalog · describe_table<br/>run_sql · make_chart"]
-    AG <--> A["Audit<br/>list_issues"]
-    AG <--> T["Try<br/>sandbox_edit · what_if<br/>sensitivity · goal_seek"]
-    AG --> P["Propose<br/>propose_correction"]
-    P -. "pending" .-> H["A person approves:<br/>a new version of the file"]
-    AG --> G["Checks<br/>every number traced<br/>to a tool result"]
-    G --> ANS["Answer<br/>with its sources"]
-```
+![A question, "Is the 2009 net sales total right?", goes to one agent that works one step at a time: it picks a tool, SheetTwin runs it, it reads the result, until it can answer. Around it are its 15 tools in five groups: Look, Query, Audit (rules only, no AI), Try (nothing is saved) and Propose (a person approves it). Every number is traced to a tool result before the answer goes out with its sources. The model is Qwen3.6-35B-A3B, running locally on two Intel Arc Pro B70 cards](docs/images/agent-loop.png)
 
 | The agent can | Tools | What SheetTwin does |
 |---|---|---|
@@ -147,27 +137,20 @@ file only when a person approves them.
 
 ## How it works
 
-```mermaid
-flowchart LR
-    X["Excel workbook<br/>(never modified)"] --> P["SheetIR<br/>parse into 4 layers:<br/>cells → formulas → structure → names"]
-    P --> DB[("ir.db<br/>SQLite")]
-    DB --> A["Audit<br/>issues, fixes, report"]
-    DB --> T["Python twin<br/>verified by V1 / V2"]
-    T --> W["What-if and sandbox<br/>scenarios, sensitivity,<br/>goal seek + history"]
-    DB --> C["Catalog<br/>clean tables (DuckDB)"]
-    DB & A & W & C --> Q["Agent<br/>15 tools,<br/>checked numbers"]
-    A & W & Q --> UI["Web app"]
-```
+![The journey of one workbook, left to right. Your Excel file, which is never changed, is read into four layers (cells, formulas, structure, names) kept in one small database file. From that, rules find the mistakes, every formula becomes Python checked against what Excel saved, and the tables are tidied up to query. The agent uses all of it to look, query, try and propose, with every number checked, and the result comes on screen for a person to check. Everything before the agent is plain code that works without any AI model](docs/images/how-it-works.png)
 
-1. **Parse.** SheetIR reads the workbook into a layered model stored in one SQLite file: every cell, every formula in a
-   position-independent form, formula groups, tables, parameters, relations from lookups, and a name for every cell.
-   This step is deterministic Python, and an independent re-read checks it.
-2. **Audit.** Rules over that model find the issues and explain them; no language model is involved, so the same file
-   always gives the same findings.
-3. **Twin.** Each formula group becomes one Python function. Before anything relies on the twin, it is compared with
-   the values Excel saved (V1) and with pycel on random inputs (V2).
+1. **Read (parse).** SheetIR reads the workbook into a layered model stored in one SQLite file: every cell, every
+   formula in a position-independent form, formula groups, tables, parameters, relations from lookups, and a name for
+   every cell. This step is deterministic Python, and an independent re-read checks it.
+2. **Check (audit).** Rules over that model find the issues and explain them; no language model is involved, so the
+   same file always gives the same findings.
+3. **Recalculate (the twin).** Each formula group becomes one Python function. Before anything relies on the twin, it
+   is compared with the values Excel saved (V1) and with pycel on random inputs (V2).
 4. **Ask.** A language model, if configured, works as the agent: it chooses the tools and words the answer. SheetTwin
    runs every tool read-only, decides what an answer may rest on, and checks every number in the reply.
+
+Beside steps 2 and 3, the workbook's tables are written out as clean tables with typed columns and units (the catalog,
+in DuckDB). These are what the agent queries in SQL.
 
 Details: [how SheetIR reads a workbook](docs/how-it-works.md) · [Python twin and history](docs/twin.md) ·
 [chat and the agent](docs/chat.md)
@@ -199,6 +182,8 @@ verified code, so the same file always gives the same findings.
 
 ## Results
 
+![Questions answered right out of 180 on 30 messy generated workbooks, with the same model: 38.3% with the workbook pasted into the prompt, 73.3% for an agent with SQL on the raw sheets, 100% for the agent in SheetTwin. Beside the bars: 267,261 of 267,262 formula cells recalculated exactly as Excel did on 325 real workbooks, and 86 tokens per second from a local model on two Intel Arc Pro B70 cards](docs/images/results.png)
+
 | Measured on | Result |
 |---|---|
 | **325 real workbooks** with formulas (Enron corpus, 275,603 formula cells) | 97.0% of formula cells translated to Python; of the 267,262 compared with Excel, 267,261 match cell by cell; all 183,404 V2 comparisons agree |
@@ -215,13 +200,7 @@ Built for the 2026 ASUS UGen AI League hackathon, this setup keeps everything on
 language model run side by side on a workstation with two Intel Arc Pro B70 cards (32 GB each), and the chat never
 calls an outside AI service.
 
-```mermaid
-flowchart LR
-    B["Browser"] --> S["SheetTwin<br/>parse · audit · twin · agent<br/>(CPU)"]
-    S -- "OpenAI API<br/>127.0.0.1:8000" --> V["vLLM 0.33 for Intel XPU<br/>oneAPI · XPU graph<br/>Qwen3.6-35B-A3B FP8"]
-    V --> G1["Arc Pro B70 #1<br/>32 GB"]
-    V --> G2["Arc Pro B70 #2<br/>32 GB"]
-```
+![One workstation holds everything: the browser where you ask, SheetTwin on the CPU (it reads the file, finds the mistakes, recalculates and runs the agent) and the AI model, Qwen3.6-35B-A3B served by vLLM for Intel XPU. At 37.5 GB the model is too big for one card, so it is split across two Arc Pro B70 cards of 32 GB each. No outside AI service is used and nothing leaves the machine: 86 tokens per second, an answer in 2.3 to 6.2 s, and it works offline](docs/images/intel-arc.png)
 
 - **The model needs both cards.** Qwen3.6-35B-A3B in FP8 (open weights, mixture-of-experts) is 37.5 GB, more than one
   32 GB card holds, so vLLM splits it across the two with tensor parallelism (`--tensor-parallel-size 2`).
