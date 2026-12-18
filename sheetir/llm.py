@@ -12,6 +12,7 @@ chat_json asks for structured output (response_format json_schema) when llm.stru
 for the rest of the session if the backend rejects it. Without it, the schema goes into the prompt and the last JSON
 object in the reply is taken. Either way the object is validated against the schema; a reply that does not parse or
 validate is sent back with the error, up to llm.retries times. Reasoning blocks (<think>…</think>) are dropped.
+A JSON reply that runs away (blank space or the same words without end) is stopped early or retried: _RUNAWAY_STOPS.
 
 Thinking is off unless asked for. How it is switched depends on the server (llm.thinking_param): chat_template_kwargs
 {"enable_thinking": …} for vLLM, SGLang and llama.cpp with Qwen templates, `think` for Ollama, nothing for OpenAI.
@@ -146,6 +147,12 @@ def check_schema(value: Any, schema: dict, path: str = "$") -> None:
 
 _OLLAMA = re.compile(r":11434\b|ollama", re.IGNORECASE)
 
+# A local model decoding greedily can fall into a loop: the same SQL condition over and over, or blank space after its
+# JSON, until the token limit (17 of 982 agent steps in our benchmark runs on Qwen3.6-35B, about 36 s each). JSON has
+# no raw run of newlines or tabs (inside a string they are escaped), so such a run ends a JSON reply at once.
+_RUNAWAY_STOPS = ["\n\n\n", "\t\t\t", " " * 48]
+_ECHO = 400  # characters of a reply cut at the length limit that go back to the model with the request to try again
+
 
 class LLM:
     """A chat model on an OpenAI-compatible endpoint."""
@@ -170,6 +177,7 @@ class LLM:
         self.usage = {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0}
         self._slots = threading.BoundedSemaphore(max_concurrency)
         self._lock = threading.Lock()
+        self._last = threading.local()  # .finish: why this thread's last reply ended ("stop", "length", …)
 
     @classmethod
     def from_settings(cls, s: Settings, **kw) -> "LLM":
@@ -212,8 +220,9 @@ class LLM:
         raise AssertionError("unreachable")
 
     def _complete(self, messages: list[dict], *, name: str, temperature: float, max_tokens: int | None,
-                  thinking: bool, response_format: dict | None = None) -> str:
+                  thinking: bool, response_format: dict | None = None, stop: list[str] | None = None) -> str:
         body: dict = {"model": self.model, "messages": messages, **self._thinking(thinking)}
+        self._last.finish = None
         if self.is_openai:
             # OpenAI's reasoning models accept only the default temperature, and take max_completion_tokens
             if max_tokens:
@@ -224,10 +233,13 @@ class LLM:
                 body["max_tokens"] = max_tokens
         if response_format:
             body["response_format"] = response_format
+        if stop and not self.is_openai:
+            body["stop"] = stop
         t0, res, err = time.perf_counter(), None, None
         try:
             res = self._post(body)
             msg = res["choices"][0]["message"]
+            self._last.finish = res["choices"][0].get("finish_reason")
             if msg.get("refusal"):
                 raise LLMError(f"the model refused: {msg['refusal']}")
             return strip_thinking(msg.get("content") or "")
@@ -275,7 +287,12 @@ class LLM:
     def chat_json(self, messages: list[dict], schema: type[BaseModel] | dict, *, name: str = "answer",
                   retries: int | None = None, temperature: float = 0.0, max_tokens: int | None = None,
                   thinking: bool = False) -> Any:
-        """One JSON object matching `schema`: a validated instance when `schema` is a pydantic model, else a dict."""
+        """One JSON object matching `schema`: a validated instance when `schema` is a pydantic model, else a dict.
+
+        A reply that does not parse or fit goes back to the model with the error. A reply cut at the length limit is
+        a loop the model fell into (see _RUNAWAY_STOPS): only its start goes back, since the whole of it would lead
+        the model into the same loop, and each further attempt is sampled a little warmer, which greedy decoding
+        needs to leave it."""
         is_model = isinstance(schema, type) and issubclass(schema, BaseModel)
         json_schema = schema.model_json_schema() if is_model else schema
         retries = self.retries if retries is None else retries
@@ -292,8 +309,9 @@ class LLM:
                     prompt_mode_messages = _with_schema(messages, json_schema)
                 sent = prompt_mode_messages
             try:
-                text = self._complete(sent, name=name, temperature=temperature, max_tokens=max_tokens,
-                                      thinking=thinking, response_format=rf)
+                text = self._complete(sent, name=name, temperature=max(temperature, 0.3 * attempt),
+                                      max_tokens=max_tokens, thinking=thinking, response_format=rf,
+                                      stop=None if thinking else _RUNAWAY_STOPS)
             except HTTPStatusError as e:
                 if self.structured_output and e.code in (400, 422) and re.search(
                         r"response_format|json_schema|structured|grammar", e.detail, re.I):
@@ -311,9 +329,16 @@ class LLM:
                     raise LLMError(f"the model did not return valid JSON for {name!r} after {attempt + 1} "
                                    f"attempt(s): {_short(e)}") from e
                 attempt += 1
-                fix = [{"role": "assistant", "content": text},
-                       {"role": "user", "content": f"Your reply was not valid: {_short(e)}. Reply again with one JSON "
-                                                   "object that matches the schema, and nothing else."}]
+                if getattr(self._last, "finish", None) == "length":
+                    fix = [{"role": "assistant", "content": text[:_ECHO] + " …"},
+                           {"role": "user", "content": "Your reply did not end: it ran to the length limit, repeating "
+                                                       "itself or padding itself with blank space, and was cut off. "
+                                                       "Reply again with one JSON object that matches the schema and "
+                                                       "nothing else: shorter, saying each thing once."}]
+                else:
+                    fix = [{"role": "assistant", "content": text},
+                           {"role": "user", "content": f"Your reply was not valid: {_short(e)}. Reply again with one "
+                                                       "JSON object that matches the schema, and nothing else."}]
                 if self.structured_output:
                     messages = messages + fix
                 else:

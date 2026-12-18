@@ -28,7 +28,9 @@ class FakeServer:
         item = self.script.pop(0)
         if isinstance(item, Exception):
             raise item
-        return {"choices": [{"message": {"content": item}}], "usage": {"prompt_tokens": 10, "completion_tokens": 2}}
+        content, finish = item if isinstance(item, tuple) else (item, "stop")  # (content, finish_reason)
+        return {"choices": [{"message": {"content": content}, "finish_reason": finish}],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 2}}
 
 
 def make(server, **kw):
@@ -70,6 +72,30 @@ def test_invalid_reply_is_sent_back_with_the_error():
     retry = srv.bodies[1]["messages"]
     assert retry[-2] == {"role": "assistant", "content": '{"route": "data"}'}
     assert "missing required field 'n'" in retry[-1]["content"]
+
+
+def test_a_reply_that_runs_to_the_length_limit_is_not_sent_back_whole_and_the_retry_is_warmer():
+    loop = '{"route": "data", "n": 1' + " OR n = 1" * 900  # the same words until the token limit: never closed
+    srv = FakeServer((loop, "length"), (loop, "length"), '{"route": "data", "n": 4}')
+    assert make(srv).json("sys", "q", SCHEMA) == {"route": "data", "n": 4}
+    first, second, third = srv.bodies
+    assert [b["temperature"] for b in srv.bodies] == [0, 0.3, 0.6]  # greedy decoding would walk into the same loop
+    echoed = second["messages"][-2]["content"]
+    assert echoed.startswith('{"route": "data", "n": 1 OR') and len(echoed) < 420 < len(loop)
+    assert "length limit" in second["messages"][-1]["content"] and len(third["messages"]) == len(first["messages"]) + 4
+    # a run of blank space is not JSON: the server is asked to stop there instead of padding to the limit
+    assert first["stop"] == ["\n\n\n", "\t\t\t", " " * 48]
+
+
+def test_blank_space_is_no_stop_where_it_can_be_text():
+    srv = FakeServer("hi", '<think>a\n\n\nb</think>{"route": "data", "n": 1}', '{"route": "data", "n": 1}')
+    llm = make(srv)
+    llm.chat([{"role": "user", "content": "q"}])                       # prose may hold blank lines
+    llm.chat_json([{"role": "user", "content": "q"}], SCHEMA, thinking=True)  # and so may the model's reasoning
+    assert "stop" not in srv.bodies[0] and "stop" not in srv.bodies[1]
+    cloud = LLM("gpt", "https://api.openai.com/v1", "k", transport=srv)   # OpenAI's reasoning models take no stop
+    cloud.chat_json([{"role": "user", "content": "q"}], SCHEMA)
+    assert "stop" not in srv.bodies[2]
 
 
 def test_gives_up_after_the_retries():
