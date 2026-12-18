@@ -162,6 +162,43 @@ def _norm(formula: str) -> str:
     return "".join(out)
 
 
+def _side_by_side_labels(t, cells) -> list[int]:
+    """The label columns of a table that holds several 'label | value' pairs side by side on the same rows, as a form
+    or calculator does ('Local generation: 540 | Projected load: 780'), so that each value is named after the label
+    on its left rather than after one key column for the whole row. Empty unless there are at least two: a column of
+    text on at least half the data rows, its labels nearly all different, with a number or formula just right of it
+    on most of those rows, and either no header of its own (the pairs share a title, or a repeated 'Item') or labels
+    written as labels ('Total load:', 'Next hour ='). An ordinary table, with one key column or with text columns
+    under their own headers ('Product | Price | Supplier | Qty'), keeps its naming."""
+    rows = list(t.data_rows())
+    if len(rows) < 3:
+        return []
+    header = {f.col: (f.header or "").strip().lower() for f in t.fields}
+    found = []
+    for c in range(t.c1, t.c2):
+        texts = [cells[(t.sheet, r, c)] for r in rows if (t.sheet, r, c) in cells]
+        labels = [str(x.value).strip() for x in texts if x.vtype == "text" and x.value is not None and str(x.value).strip()]
+        if len(labels) * 2 < len(rows) or len(labels) < len(texts) or len(set(labels)) < 0.8 * len(labels):
+            continue
+        valued = 0
+        for r in rows:
+            if (t.sheet, r, c) not in cells:
+                continue
+            right = next((cells[(t.sheet, r, k)] for k in range(c + 1, t.c2 + 1) if (t.sheet, r, k) in cells), None)
+            valued += right is not None and right.vtype in ("number", "formula")
+        if valued * 2 < len(labels):
+            continue
+        written = sum(1 for x in labels if x.endswith((":", "=")))
+        found.append((c, written * 2 >= len(labels)))
+    if len(found) < 2:
+        return []
+    heads = {header.get(c, "") for c, _ in found}
+    shared = len(heads) == 1 or heads <= {""}
+    if not shared and not all(w for _, w in found):
+        return []
+    return [c for c, _ in found]
+
+
 def build_ir(xlsx: str | Path, db_path: str | Path, table_scorer: str = "hand", verify: bool = True,
              user_tables: dict[str, list[dict]] | None = None, ignored: list[dict] | None = None) -> BuildResult:
     """Parse `xlsx` into a SheetIR database. `table_scorer` picks how header rows are recognized:
@@ -297,14 +334,25 @@ def _build(src: Path, book: Path, notes: list[str], db_path: str | Path, table_s
                     add_param(ck, str(cells[(t.sheet, r, t.key_col)].value))
             continue
         fname = {f.col: f.name for f in t.fields}
-        row_keys: set[str] = set()
+        # 'Local generation: 540 | Load: 780' side by side: each value is named after the label on its left
+        pairs = _side_by_side_labels(t, cells)
+        row_keys: dict[int | None, set[str]] = {}
         for r in t.data_rows():
-            key_cell = cells.get((t.sheet, r, t.key_col)) if t.key_col else None
-            # a label column (structure._label_col) may leave a row unnamed or name two rows alike
-            row_key = unique(str(key_cell.value).strip() if key_cell else str(r - t.row_start), row_keys)
+            row_name: dict[int | None, str] = {}
             for c in range(t.c1, t.c2 + 1):
-                if (t.sheet, r, c) in cells:
-                    semantic[(t.sheet, r, c)] = f'{t.name}["{row_key}"].{fname[c]}'
+                if (t.sheet, r, c) not in cells:
+                    continue
+                label_col = max((k for k in pairs if k <= c), default=pairs[0]) if pairs else t.key_col
+                if label_col not in row_name:
+                    key_cell = cells.get((t.sheet, r, label_col)) if label_col else None
+                    # a label column (structure._label_col) may leave a row unnamed or name two rows alike
+                    if pairs:  # a pair without its label (a blank beside a value) is named by its position
+                        text = str(key_cell.value).strip() if key_cell and key_cell.value is not None else ""
+                        key = text or str(r - t.row_start)
+                    else:
+                        key = str(key_cell.value).strip() if key_cell else str(r - t.row_start)
+                    row_name[label_col] = unique(key, row_keys.setdefault(label_col, set()))
+                semantic[(t.sheet, r, c)] = f'{t.name}["{row_name[label_col]}"].{fname[c]}'
         if t.total_row:
             for c in range(t.c1, t.c2 + 1):
                 if (t.sheet, t.total_row, c) in cells:
