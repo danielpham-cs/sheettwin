@@ -1,0 +1,125 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>SheetTwin: the agent and its tools</title>
+<style>
+  @font-face { font-family: Hand; font-weight: 300 800; src: url(fonts/ShantellSans.ttf); }
+  html, body { margin: 0; background: #ffffff; }
+  svg text { font-family: Hand, 'Comic Sans MS', sans-serif; white-space: pre; }
+</style>
+</head>
+<body>
+<svg id="fig" xmlns="http://www.w3.org/2000/svg" width="1280" height="784"></svg>
+<script src="rough.js"></script>
+<script src="lib.js"></script>
+<script src="kit.js"></script>
+<script>
+// The agent in the middle, the five groups of tools around it (README "The agent and its environment").
+// Canvas 1280 wide; no text under 19 px, headings 24 px or more.
+const W = 1280, H = 784;
+
+// a tool card: a title, a small drawing on the right, then bullets or a sentence
+function card(x, y, w, h, title, c, o = {}) {
+  box(x, y, w, h, { fill: c.fill, stroke: c.edge, sw: 1.7, r: 12 });
+  text(x + 18, y + 42, title, { size: 25, weight: 700, fill: c.ink });
+  (o.lines ?? []).forEach((s, i) => {
+    const ly = y + 78 + i * 26;
+    if (o.bullets) {
+      oval(x + 25, ly - 7, 7, 7, { fill: c.ink, stroke: c.ink, sw: 1, rough: 0.3 });
+      fit(x + 40, ly, s, { size: 20, max: w - 54 });
+    } else {
+      fit(x + 18, ly, s, { size: 20, max: w - 32 });
+    }
+  });
+}
+
+function draw() {
+  mk('rect', { x: 0, y: 0, width: W, height: H, fill: '#ffffff' });
+  text(24, 48, 'One agent, working inside the workbook', { size: 27, weight: 700, fill: TEAL });
+  text(W - 24, 48, '15 tools, in five groups', { size: 20, fill: DIM, anchor: 'end' });
+
+  const col = [185, 495, 805], cw = 290;
+  const topY = 72, topH = 172, botY = 504, botH = 190;
+  const ax = 640, ay = 368;                         // where the agent stands
+  const teal = { fill: MINT, edge: EDGE.mint, ink: TEAL }, amber = { fill: LEMON, edge: EDGE.lemon, ink: AMBER },
+    orange = { fill: PEACH, edge: EDGE.peach, ink: ORANGE }, blue = { fill: SKY, edge: EDGE.sky, ink: BLUE },
+    green = { fill: LEAF, edge: GREEN, ink: GREEN };
+  const use = { stroke: PURPLE, sw: 1.8, rough: 0.7 };
+
+  // ---- the tools above
+  card(col[0], topY, cw, topH, 'Look', teal, { bullets: true, lines: ['a map of the workbook', 'find a cell from words', 'read cells', 'follow a formula'] });
+  magnifier(col[0] + cw - 52, topY + 32, 14, TEAL);
+  card(col[1], topY, cw, topH, 'Query', amber, { bullets: true, lines: ['search the clean tables', 'see what a table holds', 'ask in SQL', 'draw a chart'] });
+  tableIcon(col[1] + cw - 72, topY + 16, 52, 40);
+  card(col[2], topY, cw, topH, 'Audit', orange, { lines: ['The mistakes in the', 'workbook, each with the', 'edit that fixes it.'] });
+  warning(col[2] + cw - 62, topY + 12, 42);
+  check(col[2] + 18, topY + 141, 16, GREEN, 3);
+  text(col[2] + 42, topY + 156, 'rules only, no AI', { size: 20, weight: 700, fill: GREEN });
+
+  // ---- the tools below
+  card(col[0], botY, cw, botH, 'Try', blue, { bullets: true, lines: ['a change, in a sandbox', 'what-if', 'sensitivity, goal seek'] });
+  sheetIcon(col[0] + cw - 60, botY + 10, 44, '#ffffff', '#d3f9d8');
+  check(col[0] + 18, botY + 143, 16, GREEN, 3);
+  text(col[0] + 42, botY + 158, 'nothing is saved', { size: 20, weight: 700, fill: GREEN });
+  card(col[2], botY, cw, botH, 'Propose', green, { lines: ['A correction, written', 'down with the old and', 'the new contents.'] });
+  check(col[2] + 18, botY + 143, 16, GREEN, 3);
+  text(col[2] + 42, botY + 158, 'a person approves it', { size: 20, weight: 700, fill: GREEN });
+  person(col[2] + cw - 78, botY + 18, GREEN, 1.25);
+  check(col[2] + cw - 42, botY + 24, 18, GREEN, 3.2);
+
+  // ---- the loop, under the agent
+  const lx = col[1], lw = cw;
+  box(lx, botY, lw, botH, { fill: LILAC, stroke: EDGE.lilac, sw: 1.7, r: 12, dash: [7, 6] });
+  text(lx + lw / 2, botY + 38, 'One step at a time', { size: 23, weight: 700, fill: PURPLE, anchor: 'middle' });
+  ['picks a tool', 'SheetTwin runs it', 'reads the result'].forEach((s, i) => {
+    const y = botY + 70 + i * 32;
+    num(lx + 62, y, i + 1, PURPLE, 14);
+    fit(lx + 88, y + 7, s, { size: 20, max: lw - 100 });
+  });
+  again(lx + 62, botY + 167, 9, PURPLE);
+  fit(lx + 88, botY + 174, 'until it can answer', { size: 20, fill: DIM, max: lw - 100 });
+  line(ax, ay + 110, ax, botY - 3, { stroke: PURPLE, sw: 1.8, rough: 0.5, dash: [5, 5] });
+
+  // ---- the question
+  const qx = 24, qy = 304, qw = 246, qh = 106;
+  bubble(qx, qy, qw, qh, { fill: CLOUD, tail: 30 });
+  text(qx + 18, qy + 36, 'A question', { size: 23, weight: 700 });
+  para(qx + 18, qy + 66, ['“Is the 2009 net', 'sales total right?”'], { max: qw - 30 });
+  person(qx + 6, qy + qh + 26, INK, 1.15);
+  arrow([[qx + qw + 8, ay], [ax - 82, ay]], { stroke: DIM, sw: 1.8, rough: 0.7 });
+
+  // ---- the agent
+  grouped(`translate(${ax - 18} ${ay - 78}) scale(0.62)`, () => robot(0, 0));
+  text(ax, ay + 100, 'the agent', { size: 23, weight: 700, fill: PURPLE, anchor: 'middle' });
+  arrow2([[ax - 58, ay - 66], [col[0] + cw - 40, topY + topH + 6]], use);
+  arrow2([[ax, ay - 88], [ax, topY + topH + 6]], use);
+  arrow2([[ax + 44, ay - 74], [col[2] + 40, topY + topH + 6]], use);
+  arrow2([[ax - 70, ay + 62], [col[0] + cw - 40, botY - 6]], use);
+  arrow([[ax + 66, ay + 62], [col[2] + 40, botY - 6]], use);      // one way: a correction is only proposed
+
+  // ---- checked, then answered
+  const kx = 852, kw = 196, ky = 296, kh = 144;
+  arrow([[ax + 78, ay], [kx - 7, ay]], { stroke: GREEN, sw: 1.9, rough: 0.7 });
+  box(kx, ky, kw, kh, { fill: LEAF, stroke: GREEN, sw: 2.2, r: 12 });
+  check(kx + 16, ky + 18, 24, GREEN, 3.6);
+  text(kx + 50, ky + 42, 'Checked', { size: 25, weight: 700, fill: GREEN });
+  para(kx + 18, ky + 76, ['every number', 'traced to a', 'tool result'], { max: kw - 30 });
+  const wx = 1082, ww = 174, wy = 312, wh = 112;
+  arrow([[kx + kw + 5, ay], [wx - 6, ay]], { stroke: GREEN, sw: 1.9, rough: 0.7 });
+  box(wx, wy, ww, wh, { fill: '#ffffff', stroke: TEAL, sw: 2.2, r: 12 });
+  text(wx + 18, wy + 42, 'Answer', { size: 25, weight: 700, fill: TEAL });
+  para(wx + 18, wy + 74, ['with its', 'sources'], { max: ww - 30 });
+
+  // ---- the model
+  const parts = [['The model: ', { weight: 700, fill: TEAL }], ['Qwen3.6-35B-A3B, running locally on two Intel Arc Pro B70 cards', {}]];
+  const mw = width(parts, { size: 21 });
+  const mx = (W - mw - 44) / 2;
+  chip(mx, botY + botH + 34, TEAL);
+  fit(mx + 44, botY + botH + 57, parts, { size: 21, max: W - 120 });
+}
+
+ready(draw);
+</script>
+</body>
+</html>
