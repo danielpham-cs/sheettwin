@@ -79,7 +79,7 @@ function draw() {
   para(bx + bw + 38, 428, ['nothing', 'leaves the', 'machine'], { max: 150, weight: 700, fill: TEAL });
 
   // ---- three facts
-  const facts = [['86 tokens per second', LEMON, EDGE.lemon, -1.5], ['an answer in 2.3 to 6.2 s', MINT, EDGE.mint, 1.2], ['works offline', SKY, EDGE.sky, -1]];
+  const facts = [['86 tokens per second', LEMON, EDGE.lemon, -1.5], ['a typical answer in 6 to 8 s', MINT, EDGE.mint, 1.2], ['works offline', SKY, EDGE.sky, -1]];
   const ws = facts.map(([s]) => width(s, { size: 22, weight: 700 }) + 44), gap = 40;
   let x = (W - ws.reduce((a, b) => a + b, 0) - gap * 2) / 2;
   facts.forEach(([s, fill, stroke, rot], i) => {

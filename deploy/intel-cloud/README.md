@@ -42,6 +42,10 @@ model is down, so the UI never breaks during a restart.
 | **vLLM 0.33 FP8 + XPU graph (this stack)** | 2 | 86 tok/s | **2.3–6.2 s** |
 | vLLM AWQ int4 | – | fails: MoE kernel error on XPU (0.26 and 0.33) | – |
 
+The table is from November 2026, with the chat as it was then. With today's agent (a median of three steps per
+question, each a call to the model) the median answer on this stack is 6.3 to 7.8 s over three question sets
+(432 questions, 18 December 2026).
+
 Single-card fallback (frees a card, ~2–3 s slower per answer): run
 `ghcr.io/ggml-org/llama.cpp:server-intel -m <Qwen3.6-35B-A3B-UD-Q5_K_M.gguf> -ngl 99 --jinja -c 65536 -np 4 --port 8000`
 with `ONEAPI_DEVICE_SELECTOR=level_zero:0` instead of the `llm` service.

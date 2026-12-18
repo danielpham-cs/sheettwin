@@ -48,7 +48,7 @@ To look at a page while changing it, open the `.html` file in a browser.
 - **`how-it-works.html`, `agent-loop.html`, `intel-arc.html`**: each says in plain words what a block diagram of the
   main README said: the journey of one workbook, the agent with its five groups of tools, and the workstation with
   its two cards. The positions are constants in `draw()`, section by section. The names and numbers in them (15
-  tools, the model, 37.5 GB, 86 tokens per second, 2.3 to 6.2 s) are the main README's: change both together.
+  tools, the model, 37.5 GB, 86 tokens per second, 6 to 8 s) are the main README's: change both together.
 - **`lib.js`**: the drawing helpers all the pages share (boxes, arrows, ticks, text), on top of
   [rough.js](https://roughjs.com) 4.6.6, which is bundled here as `rough.js` with its MIT licence in
   `rough.LICENSE.txt`.
