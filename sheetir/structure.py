@@ -201,6 +201,11 @@ def _header_score(grid: Grid, scorer, sheet, row, run, found: dict | None = None
 
     A row that got such a score keeps it when its own, wider run scores less or has too little under it
     (columns filled every other row): it was already taken for the header, and the row above gave way to it.
+
+    The look-ahead for the first values is short. When it ends on a row of labels, and rows of labels lead from the
+    run straight down to the values with no blank row among them, the last of them is the header instead if it is
+    one in its own right and its labels go on beyond the run: the run is then a line of a title block above a
+    wider table ('Source: | <link>' three rows over the header), not the header of a table of text.
     """
     f = header_features(grid, sheet, row, run)
     earlier = max((found[(sheet, row, c)] for c in run if (sheet, row, c) in found), default=None) if found else None
@@ -208,6 +213,14 @@ def _header_score(grid: Grid, scorer, sheet, row, run, found: dict | None = None
         return earlier
     if f["dist_values"] > 1:
         first = row + int(f["dist_values"])
+        if not any(is_value(grid.at(sheet, first, c)) for c in run):
+            values = _first_values(grid, sheet, row, run, row + _MAX_PARENT_ROWS + 1)
+            if values is not None and _goes_on(grid, sheet, values - 1, run):
+                own = header_features(grid, sheet, values - 1, run, lookahead=False)
+                if own is not None and scorer.header(own) >= scorer.threshold:
+                    if found is not None:
+                        found.update({(sheet, values - 1, c): scorer.header(own) for c in run})
+                    return None
         lower = next((r for r in range(first - 1, row, -1) if any(grid.at(sheet, r, c) is not None for c in run)), None)
         if lower is not None:
             apart = lower < first - 1
@@ -217,6 +230,26 @@ def _header_score(grid: Grid, scorer, sheet, row, run, found: dict | None = None
                     found.update({(sheet, lower, c): scorer.header(own) for c in run})
                 return None
     return max(scorer.header(f), earlier or 0.0)
+
+
+def _first_values(grid: Grid, sheet: str, after: int, run: list[int], last: int) -> int | None:
+    """The first row below `after`, down to `last`, that holds values in `run`, when every row in between holds
+    something there (rows of labels): a row blank across the run ends the search."""
+    for r in range(after + 1, last + 1):
+        cells = [grid.at(sheet, r, c) for c in run]
+        if any(is_value(c) for c in cells):
+            return r
+        if all(c is None for c in cells):
+            return None
+    return None
+
+
+def _goes_on(grid: Grid, sheet: str, row: int, run: list[int]) -> bool:
+    """Do the labels of `row` go on beyond `run`, on either side?"""
+    def label(col):
+        c = grid.at(sheet, row, col) if col >= 1 else None
+        return c is not None and c.vtype in ("text", "date")
+    return label(run[0] - 1) or label(run[-1] + 1)
 
 
 def _row_classes(row: list[RawCell | None]) -> list[str | None]:
@@ -647,16 +680,32 @@ def _raise_headers(tables: list[Table], grid: Grid, scorer) -> None:
 def _header_top(grid: Grid, scorer, sheet, row, cols, claimed) -> int:
     """Topmost row of a multi-row header: rows directly above `row` join the header while the scorer
     takes them for header rows (group labels, units, series metadata) rather than a title or other
-    content. A blank row ends the header."""
+    content. A blank row ends the header, and so does a form field (a line of a title block)."""
     top = row
     for _ in range(_MAX_PARENT_ROWS):
         r = top - 1
         if r < 1 or all(grid.at(sheet, r, c) is None for c in cols) or any((sheet, r, c) in claimed for c in cols):
             break
+        if _form_field(grid, sheet, r, cols):
+            break
         if not scorer.block(block_features(grid, sheet, r, cols)):
             break
         top = r
     return top
+
+
+def _form_field(grid: Grid, sheet: str, row: int, cols: list[int]) -> bool:
+    """A label ending in ':' or '=' in the table's first column, with one cell after it and nothing more over the
+    table's columns ('Source: | <a link merged over six columns>'): the label names that cell, not the columns
+    under it. Two plain cells that fill a two-column table are left to the scorer: a line of units over a narrow
+    table reads the same."""
+    cells = [grid.at(sheet, row, c) for c in cols]
+    distinct = list({id(c): c for c in cells if c is not None}.values())
+    if len(distinct) != 2 or cells[0] is not distinct[0] or not _is_text(cells[0]):
+        return False
+    if not str(cells[0].value).rstrip().endswith(("=", ":", "：")):
+        return False
+    return len(cols) > 2
 
 
 def _header_text(t: Table, at, col: int) -> str | None:

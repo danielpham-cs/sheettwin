@@ -3,7 +3,8 @@
     uv run python -m eval.metrics compare results/b0.json results/b1.json results/b2.json
 
 Answer scoring:
-    number  any number in the answer (read either way: 1,234.5 or 1.234,5) within relative `tolerance` of the gold
+    number  any number in the answer (read either way: 1,234.5 or 1.234,5) within relative `tolerance` of the gold;
+            a minus sign straight before a number makes it negative
     text    any of `accept` (or the answer) appears in the reply, compared unaccented and lowercase, as whole words
     list    every item appears
 """
@@ -29,11 +30,21 @@ def _norm(s: str) -> str:
     return re.sub(r"\s+", " ", unidecode(s).lower()).strip()
 
 
+_MINUS = "-\u2212\u2013"  # hyphen-minus, the minus sign, and the en dash some models write for it
+
+
 def numbers_in(text: str) -> list[float]:
+    """Every number of a reply, read both ways (1,234.5 or 1.234,5) and, with a % after it, also as a fraction.
+    A minus sign straight before a number makes it negative, unless the sign follows a letter or a digit: that is
+    a range or a name (2022-2026, Q1-2), not a negative figure."""
     out = []
-    for raw, pct in _NUMBER.findall(text or ""):
-        for x, _ in _readings(raw):
-            out.append(x / 100 if pct else x)
+    text = text or ""
+    for m in _NUMBER.finditer(text):
+        at = m.start(1)
+        negative = at > 0 and text[at - 1] in _MINUS and not (at > 1 and text[at - 2].isalnum())
+        for x, _ in _readings(m.group(1)):
+            x = -x if negative else x
+            out.append(x / 100 if m.group(2) else x)
             out.append(x)
     return out
 

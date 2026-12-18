@@ -73,7 +73,8 @@ def run_question(q: dict, dataset: Path, system: str, rules_catalog: bool) -> di
         if system == "b0":
             from .baselines import b0_dump
             out = b0_dump.run(q["question"], ir, llm)
-            rec.update(reply=out["answer"], steps=1, grounded=False)
+            rec.update(reply=out["answer"], steps=1, grounded=False, workbook_chars=out["workbook_chars"],
+                       sent_chars=out["sent_chars"])
         else:
             from sheetir.agent.loop import answer
             extra = {}
@@ -133,10 +134,14 @@ def main() -> None:
     ap.add_argument("--only", help="comma-separated question ids")
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--rules-catalog", action="store_true", help="build catalogs without the model")
+    ap.add_argument("--b0-digits", type=int, help="b0: significant digits for numbers in the dump (default: as stored)")
     a = ap.parse_args()
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     dataset = Path(a.dataset)
+    if a.b0_digits:
+        from .baselines import b0_dump
+        b0_dump.DIGITS = a.b0_digits
     qs = [json.loads(x) for x in (dataset / "questions.jsonl").read_text(encoding="utf-8").splitlines() if x.strip()]
     if a.only:
         keep = set(a.only.split(","))

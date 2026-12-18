@@ -202,17 +202,25 @@ def _ungrounded(question: str, text: str, tools: Toolbox) -> list[str]:
 
 
 _ID_WORDS = "see|from|per|in|sources?|results?|result_ids?|ids?|結果|结果|來源|来源|參見|参见|見|见"
+_NAMED = "sandbox|scenarios?|results?|runs?|views?|quer(?:y|ies)"  # what the model calls a result it names by id
 
 
 def _without_ids(text: str, tools: Toolbox) -> str:
-    """The answer without the ids of the results it rests on, "(result x1)" or "(r1, v2)": the reader does not see
-    those. The history's ids stay (scenario S3, proposal C2): the user can look them up."""
+    """The answer without the ids of the results it rests on: the reader does not see those. A note in brackets goes,
+    "(result x1)" or "(r1, v2)"; a result named by its id in a sentence keeps its name, "in sandbox scenario x1" reads
+    "in the sandbox". The history's ids stay (scenario S3, proposal C2): the user can look them up."""
     ids = [re.escape(k) for k in [*tools.results, *tools.charts] if re.fullmatch(r"[a-z]\d+", k)]
     if not ids:
         return text
     one = "`?(?:" + "|".join(ids) + ")`?"
     note = rf"[ \t]*[(（](?:(?i:{_ID_WORDS})[:：\s]*)*{one}(?:\s*(?:,|、|&|(?i:and)|和|及)\s*{one})*[)）]"
-    return re.sub(note, "", text)
+    text = re.sub(note, "", text)
+
+    def named(m: re.Match) -> str:
+        words = m.group(1).lower()
+        return "the sandbox" if "sandbox" in words or m.group(2).strip("`").startswith("x") else \
+            "the " + words.split()[-1]
+    return re.sub(rf"(?<![\w`])(?i:the\s+)?((?:(?i:{_NAMED})\s+)+)({one})(?![\w`])", named, text)
 
 
 def _methods(catalog, used: list[dict]) -> list[dict]:

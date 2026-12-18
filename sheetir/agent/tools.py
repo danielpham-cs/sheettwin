@@ -229,6 +229,7 @@ class Toolbox:
             return hints
         # a filter that finds nothing: show the values the column really holds
         if res["row_count"] == 0 or (res["row_count"] == 1 and all(v in (None, 0) for v in res["rows"][0])):
+            on_sheet: dict[tuple[str, str], str | None] = {}
             for cond in [*tree.find_all(exp.EQ), *tree.find_all(exp.Like), *tree.find_all(exp.ILike)]:
                 col = cond.find(exp.Column)
                 lit = cond.find(exp.Literal)
@@ -243,7 +244,11 @@ class Toolbox:
                         f'ORDER BY 1 LIMIT 25').fetchall()]
                     hints.append(f"no rows matched {cond.sql()}; values in {card.sql_name}.{col.name}: "
                                  f"{json.dumps(jsonable(vals), ensure_ascii=False)[:600]}")
+                    if on_sheet.get((card.sql_name, col.name)) is None:
+                        on_sheet[(card.sql_name, col.name)] = self._left_out(card, col.name, lit.this, tree)
                     break
+            # what the model can act on comes first: the list of values is long, and a long result is cut
+            hints = [h for h in on_sheet.values() if h] + hints
         # `a OR b AND c` reads as `a OR (b AND c)`: usually a filter meant to apply to both sides
         where = tree.find(exp.Where)
         if where is not None and isinstance(where.this, exp.Or) and any(
@@ -270,6 +275,30 @@ class Toolbox:
                 hints.append(f"the join returned {res['row_count']} rows, more than 10x the largest table "
                              f"({biggest}): the join key is probably wrong or not unique")
         return hints
+
+    def _left_out(self, card, column: str, text: str, tree) -> str | None:
+        """A row a filter looked for that the sheet has and the SQL table does not (a total or subtotal row is kept
+        out of it): where it is, and how to read one of its figures."""
+        if self.workbook is None or is_dataset_card(card):
+            return None
+        found = []
+        for s in card.sources[:3]:
+            if s.get("sheet"):
+                found += self.workbook.rows_by_label(s.get("workbook_id"), s["sheet"], column, text)
+        if not found:
+            return None
+        have = {str(r[0]).strip().lower() for r in self.con.execute(
+            f'SELECT DISTINCT "{column}" FROM "{card.sql_name}" WHERE "{column}" IS NOT NULL').fetchall()}
+        rows = [(cid, label) for cid, label in found if label.strip().lower() not in have][:3]
+        if not rows:
+            return None
+        other = next((c.name for c in tree.find_all(exp.Column) if c.name != column), None)
+        heading = next((x.display_name or x.name.replace("_", " ") for x in card.columns if x.name == other), None)
+        query = {"query": f"{rows[0][1]} {heading}" if heading else rows[0][1]}
+        return ("not in the SQL table, which leaves out total, subtotal and note rows, but on the sheet: "
+                + ", ".join(f"{json.dumps(label, ensure_ascii=False)} ({cid})" for cid, label in rows)
+                + ". Read a figure of such a row from the cells, with the row's label and the column's heading: "
+                + f"find_cells {json.dumps(query, ensure_ascii=False)}")
 
     # ---- make_chart -------------------------------------------------------------------------------------------------
 

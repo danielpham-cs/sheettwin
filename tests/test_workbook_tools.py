@@ -224,6 +224,31 @@ def test_what_the_model_reads_has_no_rows_but_the_result_keeps_them(folder, cata
         tb.close()
 
 
+def test_a_row_the_sql_table_leaves_out_is_pointed_to_on_the_sheet(folder, catalog):
+    tb = Toolbox(catalog, workbook=WorkbookTools([(WID, "quotation.xlsx", folder / "ir.db")]))
+    try:
+        # the total row is kept out of the SQL table: the first hint says where it is and how to read its figure
+        r = tb.run_sql("SELECT product, margin FROM t_quote__t1 WHERE product LIKE '%Total%' OR product = 'total'")
+        assert r["row_count"] == 0 and len(r["hints"]) == 3  # said once, before the two lists of values
+        assert '"Total" (Quote!A22)' in r["hints"][0] and 'find_cells {"query": "Total Margin"}' in r["hints"][0]
+        found = tb.dispatch("find_cells", {"query": "Total Margin"})
+        assert [c["cell"] for c in found["cells"]] == ["Quote!J22"]
+        # a label the table does hold, written in another case, is not "left out": the values are the only hint
+        r = tb.run_sql("SELECT product FROM t_quote__t1 WHERE product = 'cover plate'")
+        assert len(r["hints"]) == 1 and r["hints"][0].startswith("no rows matched")
+        # nor are words no row of the sheet has
+        assert len(tb.run_sql("SELECT product FROM t_quote__t1 WHERE product LIKE '%zebra%'")["hints"]) == 1
+    finally:
+        tb.close()
+    # without the workbook tools there is nothing to read the row with, so nothing is said about it
+    tb = Toolbox(catalog)
+    try:
+        r = tb.run_sql("SELECT product, margin FROM t_quote__t1 WHERE product LIKE '%Total%'")
+        assert len(r["hints"]) == 1 and r["hints"][0].startswith("no rows matched")
+    finally:
+        tb.close()
+
+
 def test_arithmetic_on_quoted_figures_is_done_again():
     from sheetir.understand import ungrounded_numbers
     cell = ['{"cell": "FC39", "value": 9043, "formula": "=SUM(EY39:FB39)+1", "reads": [1777, 1914, 2890, 2461]}']
@@ -251,3 +276,11 @@ def test_result_ids_are_taken_out_of_the_answer():
     assert _without_ids("Scenario S3 (proposal C2) is pending.", Kept) == "Scenario S3 (proposal C2) is pending."
     assert _without_ids("Floor area (m2) of 120", Kept) == "Floor area (m2) of 120"  # not an id of this answer
     assert _without_ids("變動如下（結果 x1）。", Kept) == "變動如下。"
+    # named in a sentence: the name stays, the id goes
+    assert _without_ids("This change is recorded in sandbox scenario x1.", Kept) == \
+        "This change is recorded in the sandbox."
+    assert _without_ids("This is based on scenario x1.", Kept) == "This is based on the sandbox."
+    assert _without_ids("The total is in result r3 and the view v2 shows the formula.", Kept) == \
+        "The total is in the result and the view shows the formula."
+    assert _without_ids("Scenario S3 keeps the old rate; cell X1 holds 5.", Kept) == \
+        "Scenario S3 keeps the old rate; cell X1 holds 5."

@@ -84,7 +84,7 @@ Rules for measurement datasets (where they differ from the rules above, these ap
 - Query a dataset by its table name ({tables}), never by its title (the name of the uploaded folder).
 - The data come from files and layers, not sheets: say which dataset and which layers the figures cover. Give the
   unit of every figure (mm, mm2, W, …) from the column descriptions.
-- Never write the ids of results or charts (r1, c2) in the answer: the reader does not see them."""
+- Never write the ids of results or charts (r1, v2, x1, c2) in the answer: the reader does not see them."""
 
 
 def _dataset_card(c) -> str:
