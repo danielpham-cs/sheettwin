@@ -567,3 +567,40 @@ def test_table_is_named_after_the_title_over_its_empty_corner(run):
             start=15)
     con = run(fill)
     assert [t["name"] for t in tables(con)] == ["data", "data_growth"]
+
+
+# ---- 'label | value' pairs side by side (a form or calculator) --------------------------------------------------------
+
+def test_pairs_side_by_side_name_each_value_after_the_label_on_its_left(run):
+    def fill(ws):
+        ws["B1"] = "ECONOMIC CALCULATOR FOR FIRM VERSUS NON-FIRM PURCHASE"
+        ws.merge_cells("B1:I1")
+        pairs = [("Current Hour =", 8, "Next Hour =", "=E2+1"),
+                 ("Enter Local Generation Avail:", 540, "Projected Control Area Load:", 780),
+                 ("Enter Remote Generation:", 650, "PNM Contingent:", 43),
+                 ("Firm Purchases into EPE:", 0, "TNP Firm:", 25),
+                 ("Non-Firm Purchases into EPE:", 0, "IID Firm + Contingent:", 148),
+                 ("SPS Firm:", 0, "Firm Sales:", 130),
+                 (None, 0, "Non-Firm Sales:", 0),
+                 ("Total Generation for Load:", "=+SUM(E3:E7)", "Total Load Next Hour:", "=SUM(I3:I8)"),
+                 (None, None, None, None),
+                 ("Enter Total Spin Required:", 75, "PNM Contract:", 53),
+                 ("Spin Required:", "=E11/2", "IID Firm Contract:", 100),
+                 ("Non-Spin Required:", "=E11-E12", "TNP Contract:", 25)]
+        for i, (a, b, c, d) in enumerate(pairs, start=2):
+            for col, v in ((4, a), (5, b), (8, c), (9, d)):
+                if v is not None:
+                    ws.cell(i, col, v)
+    con = run(fill)
+    got = {a1: n.split('"')[1] for a1, n in names(con, "E3", "I3", "E9", "I9", "E12", "I12").items()}
+    assert got == {"E3": "Enter Local Generation Avail:", "I3": "Projected Control Area Load:",
+                   "E9": "Total Generation for Load:", "I9": "Total Load Next Hour:",
+                   "E12": "Spin Required:", "I12": "IID Firm Contract:"}
+
+
+def test_text_columns_under_their_own_headers_keep_one_row_name(run):
+    con = run(lambda ws: put(ws, [["Product", "Price", "Supplier", "Qty"],
+                                  ["Bolt", 1.5, "Acme", 10], ["Nut", 0.5, "Bolts Inc", 20],
+                                  ["Washer", 0.2, "Fasten Co", 30], ["Screw", 0.7, "Metal Ltd", 40]]))
+    got = names(con, "B2", "D2", "D5")
+    assert got == {"B2": 'data["Bolt"].price', "D2": 'data["Bolt"].qty', "D5": 'data["Screw"].qty'}
