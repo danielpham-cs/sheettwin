@@ -220,12 +220,6 @@ calls an outside AI service.
   questions of three question sets (the 180 generated ones and two sets about published workbooks, run on 18
   December 2026), the median answer took 6.3, 6.4 and 7.8 s per set, and 156 of the 179 questions of the largest
   published set were answered in under 10 s.
-- **We cut the slowest answers.** Decoding greedily, the model sometimes falls into a loop and repeats the same text
-  up to the token limit, about 36 s each time. The client now ends such a reply and asks again, a little warmer
-  (`sheetir/llm.py`). In the two benchmark runs measured for this fix, steps that reached the token limit went from
-  17 of 982 to 2 of 854, and no question failed (three before). On the 179 questions about published workbooks, before
-  and after the December fixes, the slowest answer went from 130 s to 47 s and 156 instead of 140 answers came back
-  in under 10 s; the median stayed at 6.3 s.
 - **A model this size is enough, because the model is not asked to do the hard part.** Table structure, formulas and
   recalculation are worked out by code before the model is called; the model chooses a tool, writes one query and
   words the answer (see [How it works](#how-it-works)). Only the language model uses the GPUs.
