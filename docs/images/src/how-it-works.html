@@ -10,14 +10,14 @@
 </style>
 </head>
 <body>
-<svg id="fig" xmlns="http://www.w3.org/2000/svg" width="1280" height="646"></svg>
+<svg id="fig" xmlns="http://www.w3.org/2000/svg" width="1280" height="800"></svg>
 <script src="rough.js"></script>
 <script src="lib.js"></script>
 <script src="kit.js"></script>
 <script>
 // How it works: the journey of one workbook, left to right (README "How it works").
 // Canvas 1280 wide; no text under 19 px, headings 24 px or more.
-const W = 1280, H = 646;
+const W = 1280, H = 800;
 
 function draw() {
   mk('rect', { x: 0, y: 0, width: W, height: H, fill: '#ffffff' });
@@ -122,6 +122,26 @@ function draw() {
   fit((rx + cx + cw) / 2, by + 32, 'plain code: it works without any AI model', { ...note, anchor: 'middle', max: cx + cw - rx });
   brace(ax, ax + aw);
   para(ax + aw / 2, by + 32, ['a language model,', 'on your own machine'], { ...note, anchor: 'middle', max: aw + 20 });
+
+  // ---- 5 Learn: what the person decides is kept, and the next time starts from it
+  const lx = rx, lw = sx + sw - rx, ly = 664, lh = 114;
+  const back = { stroke: GREEN, sw: 1.9, rough: 0.7 };
+  arrow([[sx + sw / 2, sy + sh + 126], [sx + sw / 2, ly - 6]], back);
+  box(lx, ly, lw, lh, { fill: MINT, stroke: EDGE.mint, sw: 2.2, r: 14 });
+  num(lx + 30, ly + 34, 5, GREEN);
+  text(lx + 58, ly + 43, 'Learn', { size: 25, weight: 700, fill: GREEN });
+  const kx = lx + 162, ky = ly + 36;
+  fit(kx, ky, 'SheetTwin keeps what you decide:', { size: 20, max: 440 });
+  [['issues you dismiss', 'terms you define'], ['tables you correct', 'fixes you approve']].forEach((row, r) => row.forEach((s, c) => {
+    const x = kx + c * 228, y = ky + 30 + r * 30;
+    check(x, y - 15, 14, GREEN, 2.6);
+    fit(x + 26, y, s, { size: 20, weight: 700, max: 200 });
+  }));
+  const tx = lx + 630;
+  text(tx, ky, 'Next time', { size: 20, weight: 700, fill: GREEN });
+  para(tx, ky + 30, ['fewer false alarms, your terms and', 'tables, your fixes ready to apply again'], { lh: 30, max: lx + lw - tx - 18 });
+  line(lx - 6, ly + lh / 2, 112, ly + lh / 2, back);
+  arrow([[112, ly + lh / 2], [112, 436]], back);
 }
 
 ready(draw);

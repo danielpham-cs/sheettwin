@@ -137,7 +137,7 @@ file only when a person approves them.
 
 ## How it works
 
-![The journey of one workbook, left to right. Your Excel file, which is never changed, is read into four layers (cells, formulas, structure, names) kept in one small database file. From that, rules find the mistakes, every formula becomes Python checked against what Excel saved, and the tables are tidied up to query. The agent uses all of it to look, query, try and propose, with every number checked, and the result comes on screen for a person to check. Everything before the agent is plain code that works without any AI model](docs/images/how-it-works.png)
+![The journey of one workbook, left to right. Your Excel file, which is never changed, is read into four layers (cells, formulas, structure, names) kept in one small database file. From that, rules find the mistakes, every formula becomes Python checked against what Excel saved, and the tables are tidied up to query. The agent uses all of it to look, query, try and propose, with every number checked, and the result comes on screen for a person to check. Everything before the agent is plain code that works without any AI model. A fifth step, Learn, keeps what the person decides (issues dismissed, terms defined, tables corrected, fixes approved), and an arrow leads back to the file: next time there are fewer false alarms, the terms and tables are known, and the fixes are ready to apply again](docs/images/how-it-works.png)
 
 1. **Read (parse).** SheetIR reads the workbook into a layered model stored in one SQLite file: every cell, every
    formula in a position-independent form, formula groups, tables, parameters, relations from lookups, and a name for
@@ -148,6 +148,12 @@ file only when a person approves them.
    is compared with the values Excel saved (V1) and with pycel on random inputs (V2).
 4. **Ask.** A language model, if configured, works as the agent: it chooses the tools and words the answer. SheetTwin
    runs every tool read-only, decides what an answer may rest on, and checks every number in the reply.
+5. **Learn.** SheetTwin keeps what the reviewer decides, and the next review starts from it. An issue marked as
+   intended is no longer reported, in this version of the file and the ones after it. A term defined in chat (*GM
+   means gross margin*) is added to the project's instructions once the user confirms it, and every later question
+   is given it. Tables corrected by hand are used on every later parse and carried over to the next version of the
+   file. An approved correction can be applied again to a newer version. These are stored decisions: no model is
+   retrained.
 
 Beside steps 2 and 3, the workbook's tables are written out as clean tables with typed columns and units (the catalog,
 in DuckDB). These are what the agent queries in SQL.
