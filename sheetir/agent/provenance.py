@@ -208,7 +208,12 @@ def provenance(catalog, results: list[dict]) -> list[dict]:
     `dataset`, the rows the query read (dataset_scope)."""
     out, seen = [], set()
     for res in results:
-        if not res.get("sql"):  # a what-if result (whatif_tools.py): read from cells, not tables
+        if not res.get("sql"):  # not a query: a what-if result (no source), or cells a workbook tool read
+            for src in res.get("sources") or []:
+                key = (src.get("workbook_id"), src["sheet"], src["range"])
+                if key not in seen:
+                    seen.add(key)
+                    out.append(src)
             continue
         values = _filter_values(res["sql"])
         for t in res.get("tables", []):

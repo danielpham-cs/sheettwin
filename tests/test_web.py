@@ -507,7 +507,8 @@ def test_inherited_tables_that_no_longer_fit_are_dropped(client, wid, tmp_path):
 
 class _ScriptedLLM:
     """Scripted replies for sheetir.understand.ask. The chat's routing step is answered with `route` (default:
-    structure, which sends the question to ask) without using a scripted reply."""
+    structure, which sends the question to ask) without using a scripted reply. The tests that use it turn the
+    agent's workbook environment off (`_no_environment`): with it on, the agent answers these questions first."""
     model = "scripted"
 
     def __init__(self, *replies, route="structure"):
@@ -519,6 +520,11 @@ class _ScriptedLLM:
         if not self.replies:
             raise LLMError("cannot reach the model")
         return self.replies.pop(0)
+
+
+def _no_environment(monkeypatch):
+    """agent.environment off: questions about structure and issues go to the one-shot answer from the IR."""
+    monkeypatch.setattr(sheetir.web.app, "_workbook_tools", lambda wids: None)
 
 
 def test_chat_without_a_model_uses_the_rules(client, wid):
@@ -533,6 +539,7 @@ def test_chat_answers_with_the_model_from_the_data(client, wid, monkeypatch):
                        {"answer": "Heat sink 40, Heat sink 60, Shield can and Gear housing use AL (see Quote!B6, "
                                   "`Quote!B7`)."})
     monkeypatch.setattr(sheetir.web.app, "get_llm", lambda: llm)
+    _no_environment(monkeypatch)
     r = client.post(f"/api/workbooks/{wid}/chat", json={"message": "Which products use AL?", "lang": "zh"}).json()
     assert r["source"] == "llm" and r["model"] == "scripted" and r["route"] == "data"
     assert r["grounded"] and "table_quote" in r["sql"] and "Gear housing" in r["reply"]
@@ -547,6 +554,7 @@ def test_chat_bare_cell_gets_the_rule_based_card(client, wid, monkeypatch):
 
 def test_chat_falls_back_to_the_rules_when_the_model_fails(client, wid, monkeypatch):
     monkeypatch.setattr(sheetir.web.app, "get_llm", lambda: _ScriptedLLM())
+    _no_environment(monkeypatch)
     r = client.post(f"/api/workbooks/{wid}/chat", json={"message": "What issues are there?", "lang": "en"}).json()
     assert r["source"] == "rules" and "cannot reach the model" in r["fallback"] and "Quote!I13" in r["reply"]
 
@@ -588,6 +596,55 @@ def test_chat_sends_data_questions_to_the_agent(client, wid, monkeypatch):
     assert r["source"] == "agent" and r["grounded"] and r["reply"] == "4 products use AL."
     assert [s["tool"] for s in r["steps"]] == ["run_sql", "final_answer"]
     assert r["results"][0]["rows"] == [[4]] and r["provenance"][0]["sheet"] == "Quote"
+
+
+class _EnvLLM(_AgentLLM):
+    """Routes a question to `route` and plays agent actions; when they run out, the model has stopped answering."""
+
+    def __init__(self, *actions, route="issues", then=None):
+        super().__init__(*actions)
+        self.route, self.then = route, then
+
+    def json(self, system, user, schema, name="answer"):
+        if name == "route":
+            return {"route": self.route}
+        if self.then is None:
+            raise LLMError("cannot reach the model")
+        return self.then.pop(0)
+
+    def chat_json(self, messages, schema, **kw):
+        if not self.actions:
+            raise LLMError("cannot reach the model")
+        return schema(**self.actions.pop(0))
+
+
+def test_chat_sends_questions_about_the_workbook_to_the_agent_and_its_environment(client, wid, monkeypatch):
+    """With agent.environment on (the default), a question about issues or structure is the agent's: it reads the
+    audit and the cells with its workbook tools, and the answer's numbers are checked against what they returned."""
+    llm = _EnvLLM({"thought": "what did the audit find", "tool": "list_issues", "args": {"severity": "high"}},
+                  {"thought": "try the fix it gives", "tool": "sandbox_edit",
+                   "args": {"edits": {"Quote!I13": "=H13*1.15+Inputs!$B$6"}}},
+                  {"thought": "done", "tool": "final_answer",
+                   "args": {"answer": "`Quote!I13` uses 1.12 where its column uses 1.15 (result x1).",
+                            "result_ids": ["v1", "x1"]}})
+    monkeypatch.setattr(sheetir.web.app, "get_llm", lambda: llm)
+    r = client.post(f"/api/workbooks/{wid}/chat", json={"message": "What is wrong in this quote?", "lang": "en"}).json()
+    assert r["source"] == "agent" and r["grounded"] and not r["stopped"]
+    assert [s["tool"] for s in r["steps"]] == ["list_issues", "sandbox_edit", "final_answer"]
+    assert r["reply"] == "`Quote!I13` uses 1.12 where its column uses 1.15."  # the result's id is not shown
+    tried = r["steps"][1]["result"]["edited"][0]
+    assert tried["cell"] == "Quote!I13" and tried["contents_before"].startswith("=H13*1.12")
+    assert {"sheet": "Quote", "range": "I13"} == {k: r["provenance"][0][k] for k in ("sheet", "range")}
+
+
+def test_chat_answers_from_the_ir_when_the_agent_cannot_finish(client, wid, monkeypatch):
+    """The agent stops on a question about the workbook (here the model fails at its first step): the one-shot
+    answer from the IR is given instead, as before the environment."""
+    llm = _EnvLLM(route="structure", then=[{"route": "structure", "answer": "It prices 20 products.", "sql": ""},
+                                           {"answer": "It prices 20 products."}])
+    monkeypatch.setattr(sheetir.web.app, "get_llm", lambda: llm)
+    r = client.post(f"/api/workbooks/{wid}/chat", json={"message": "What does this workbook do?", "lang": "en"}).json()
+    assert r["source"] == "llm" and r["route"] == "structure" and "20 products" in r["reply"]
 
 
 def test_chat_stream_sends_steps_then_the_answer(client, wid, monkeypatch):

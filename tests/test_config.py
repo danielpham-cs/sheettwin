@@ -7,7 +7,8 @@ from sheetir.config import Settings, apply_offline, is_local_url, llm_block_reas
 
 def test_defaults_without_a_file():
     s = Settings()
-    assert s.llm.enabled is False and s.agent.max_steps == 8 and s.relations.family_jaccard == 0.9
+    assert s.llm.enabled is False and s.agent.max_steps == 10 and s.relations.family_jaccard == 0.9
+    assert s.agent.environment is True  # the agent gets the workbook's cells, issues and sandbox
     assert s.paths.log_dir == ".logs"
 
 

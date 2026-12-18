@@ -1,25 +1,33 @@
-# Chat and the language model
+# Chat and the agent
 
 [← README](../README.md)
 
 The chat answers questions about a workbook in plain language. A language model is
 optional. Without one, or when it fails, built-in rules answer (`sheetir/web/chat.py`): the summary, issues,
-parameters, tables, outputs, checks, or a card for a cell. With one, every question takes one of these paths:
+parameters, tables, outputs, checks, or a card for a cell. With one, an agent answers, working in an environment
+SheetTwin builds from the workbook:
 
 ```mermaid
 flowchart LR
     Q["Question"] --> C{"Only cell ids?"}
     C -- yes --> CARD["Cell card<br/>(rules)"]
-    C -- no --> R{"Routing call"}
-    R -- "data" --> AG["Query agent over the catalog<br/>guarded SQL on clean tables"]
-    R -- "what-if" --> TW["Query agent + twin tools<br/>what_if · sensitivity · goal_seek · propose_correction"]
-    R -- "structure / issues" --> IR["Grounded Q&A over the IR"]
-    AG & TW & IR --> CHK["Checks: every number found in a query result,<br/>cells exist, reply in the question's language"]
+    C -- no --> AG["Agent<br/>one tool call per step"]
+    AG <--> T1["Tables<br/>search_catalog · describe_table · run_sql · make_chart"]
+    AG <--> T2["Workbook<br/>workbook_map · find_cells · read_range · trace_cell · list_issues"]
+    AG <--> T3["Twin<br/>sandbox_edit · what_if · sensitivity · goal_seek"]
+    AG --> P["propose_correction<br/>(pending until a person approves)"]
+    AG --> CHK["Checks: every number found in a tool result,<br/>reply in the question's language"]
+    AG -. "could not finish a question<br/>about structure or issues" .-> IR["Grounded Q&A over the IR<br/>(one shot)"]
 ```
 
-SheetIR, not the model, decides what an answer may rest on: data comes from read-only queries that SheetIR runs, and
-every number in an answer is checked against them. With no model configured, or with a local one, no data leaves the
-machine.
+SheetIR, not the model, decides what an answer may rest on: data comes from read-only tools that SheetIR runs, and
+every number in an answer is checked against what they returned. With no model configured, or with a local one, no
+data leaves the machine.
+
+The agent's tools over the workbook itself (the second and third rows above) are its **workbook environment**
+([below](#the-workbook-environment)). `agent.environment: false` in `config/settings.yaml` turns it off: the agent
+then has the tables and the what-if tools only, and questions about structure and issues go straight to the
+grounded Q&A, as they did before the environment existed.
 
 ## Setting up a model
 
@@ -100,6 +108,46 @@ uv run python bench/eval_qa.py --repeat 2 -o qa.json
 The failures before were replies in English to Chinese questions (4) and a wrong item in a list (1). These figures
 come from the synthetic sample only, not from real-world workbooks.
 
+## The workbook environment
+
+The catalog's tables are the workbook's data, cleaned. A workbook is more than that: a total row, a rate typed above
+a table, a formula that differs from its column, a number twenty others are calculated from. The environment
+(`sheetir/agent/workbook_tools.py`) is how the agent sees and handles those. Every tool reads the parsed workbook
+(`ir.db`) read-only.
+
+| Tool | Arguments | What it returns |
+|---|---|---|
+| `workbook_map` | `workbook?` | The sheets with their used range, cell and formula counts, the tables found on them (range, header and total row), the issues counted, and the labelled inputs |
+| `find_cells` | `query`, `sheet?`, `workbook?` | Cells whose text or name holds the words. A label comes with the cells to its right and below it; a cell inside a table is found by its row's label and its column's heading ("income tax expense 2023") |
+| `read_range` | `range`, `workbook?` | Every cell of a range, row by row, as `A1=value` with `{=formula}` after a formula cell (at most 260 cells) |
+| `trace_cell` | `cell`, `direction?`, `depth?`, `workbook?` | The cells a cell is calculated from (`precedents`), or the cells calculated from it (`dependents`), level by level, each with its value and formula |
+| `list_issues` | `severity?`, `kind?`, `sheet?`, `cell?`, `workbook?` | What the audit found. The eight likeliest mistakes are explained, each with the cell's contents, its fix in words and, where there is one, the fix as edits (`fix_edits`: cell → new contents, from `sheetir/fixes.py`); the rest are counted by kind |
+| `sandbox_edit` | `edits`, `reset?`, `workbook?` | Types values or formulas into a scratch copy and recomputes it: the edited cells (contents and value, before and after) and every other cell whose value changes |
+
+**The sandbox** is the workbook's Python twin with the edits on top (`Engine.preview`), recomputed in memory. Edits
+add up over the calls of one answer until `reset`. A formula the twin cannot compute is refused and leaves the
+sandbox as it was. Cells that read an edited cell but that the twin cannot recompute keep Excel's saved values, and
+the result says so. Nothing in the sandbox reaches the file, its database or the project's history: a change worth
+keeping goes through `propose_correction`, which a person approves ([twin](twin.md#what-if-history-and-corrections)).
+
+**How the tools are meant to be used** is in the agent's prompt, and where it matters it is enforced:
+
+- *How is X calculated?* Find the cell (`find_cells`), then `trace_cell`, and explain from that cell's own formula,
+  not from what its neighbours do: one cell can differ from its column.
+- *What is wrong?* `list_issues`. The issues are the audit's, found by rules; the model words them.
+- *Try the fix* stops at `sandbox_edit`. *Fix it* tries the change in the sandbox, then records it with
+  `propose_correction`. A fix edits what the cell holds: when the issue comes with `fix_edits`, the agent passes
+  exactly those.
+- A value a tool returns is a result like a query's. It is kept under an id (`v1`, `x1`), cited by the answer, and
+  checked: every number in the answer must appear in what the tools returned, in the question, or in the project's
+  documents. Plain arithmetic on such numbers (the sum, difference, product or quotient of two of them, the sum of
+  several written in a row, one as a percentage of another) is done again by SheetIR and accepted only when it
+  adds up. Result ids the model writes into the answer are taken out, since the reader does not see them.
+
+In the chat UI each step shows its tool and what it returned, the answer lists the cells it read as sources, and
+the last sandbox run is shown under the answer: the cells typed into, before and after, and the first cells that
+follow.
+
 ## Questions about the data (query agent)
 
 Questions about the values in a workbook (*Tổng doanh thu quý 1 của CN Hà Nội?*, *which branches beat their
@@ -129,8 +177,9 @@ target?*, *chart revenue by month*) go to a query agent over a **catalog** of cl
    relations, sources), written by rules and rewritten by the model when one is configured, and a **search index**
    (BM25 on unaccented words, plus local embeddings when `embedding.model_path` holds a model).
 
-**The agent** (`sheetir/agent`) takes one JSON action per step: `search_catalog`, `describe_table`, `run_sql`,
-`make_chart`, `final_answer`. SQL is checked by sqlglot (one SELECT, catalog tables only, no file functions) and run on
+**The agent** (`sheetir/agent`) takes one JSON action per step, at most 10 (`agent.max_steps`): `search_catalog`,
+`describe_table`, `run_sql`, `make_chart`, the environment's and the twin's tools, and `final_answer`. SQL is checked
+by sqlglot (one SELECT, catalog tables only, no file functions) and run on
 a read-only DuckDB connection without external access, with a timeout. Tool results carry hints: the real values of a
 column when a filter finds nothing, the right column names after an unknown one, units that differ, a join that
 multiplies rows, OR mixed with AND without parentheses. Before an answer is returned, every number in it must appear in
@@ -190,6 +239,14 @@ term the instructions already name is not offered.
 
 ## Known limitations
 
+- The workbook environment has no benchmark yet. It is covered by unit tests (`tests/test_workbook_tools.py`) and
+  by scripted questions on real workbooks. What the model does with the tools varies from run to run: it can stop
+  before trying a fix it was asked to try, or take more steps than it needs.
+- `find_cells` matches words (unaccented for Latin scripts, as written for Chinese). It does not understand
+  synonyms: a question that names a row differently from the workbook finds nothing, and the agent then has to read
+  the range.
+- The sandbox is as good as the twin: a formula the twin cannot translate keeps Excel's saved value there, and the
+  result is marked as not recomputed.
 - The data pipeline and agent are evaluated on generated workbooks only (one company shape, Vietnamese). The
   language-model fallback for table detection has not been measured (the generated tables are all found by the rules).
 - The grounded Q&A has been evaluated only on the sample workbook, with one model (`qwen3:30b-a3b`). Answers to data

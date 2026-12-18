@@ -81,7 +81,8 @@ class RelationSettings(_Section):
 
 
 class AgentSettings(_Section):
-    max_steps: int = 8
+    max_steps: int = 10
+    environment: bool = True  # the agent also gets the workbook itself: cells, formulas, traces, issues, a sandbox
     thinking: bool = False
     sql_timeout_s: float = 10
     max_rows_to_llm: int = 30

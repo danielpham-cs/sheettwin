@@ -4,10 +4,11 @@
     uv run python -m eval.run_eval --dataset eval/datasets/synthetic_v1 --system b0
     uv run python -m eval.metrics compare results/b0_*.json results/b2_*.json
 
-Systems: b0 (workbook dumped into the prompt), b1 (agent over raw sheets), b2 (agent over the catalog: the full
-pipeline). The model comes from the usual settings (config/settings.yaml, .env). Each workbook's IR and catalog are
-built once into <dataset>/.work/<workbook>/ and reused (delete the folder to rebuild); --rules-catalog builds the
-catalog without the model (no model-written cards, no model for unsure tables).
+Systems: b0 (workbook dumped into the prompt: the bare model), b1 (agent over raw sheets), b2 (agent over the catalog
+of clean tables), env (b2 plus the workbook environment and the twin: cells, formulas, traces, issues, a sandbox,
+what-if; what the chat runs). The model comes from the usual settings (config/settings.yaml, .env). Each workbook's IR
+and catalog are built once into <dataset>/.work/<workbook>/ and reused (delete the folder to rebuild);
+--rules-catalog builds the catalog without the model (no model-written cards, no model for unsure tables).
 
 Per question the run records the reply, whether it is correct, latency, steps, model calls and tokens, the queries
 tried, whether the first search found the gold sheets (retrieval recall@k) and how many gold sheets the provenance
@@ -48,7 +49,7 @@ def prepare(dataset: Path, workbook: str, system: str, rules_catalog: bool):
         ir = work / "ir.db"
         if not ir.exists():
             build_ir(dataset / "workbooks" / workbook, ir, verify=False)
-        if system == "b2":
+        if system in ("b2", "env"):
             h = CatalogHandle.open(work)
             if h is None:
                 h = build_catalog(ir, work, llm=None if rules_catalog else get_llm())
@@ -75,7 +76,13 @@ def run_question(q: dict, dataset: Path, system: str, rules_catalog: bool) -> di
             rec.update(reply=out["answer"], steps=1, grounded=False)
         else:
             from sheetir.agent.loop import answer
-            r = answer(q["question"], cat, llm)
+            extra = {}
+            if system == "env":
+                from sheetir.agent.whatif_tools import WhatIfTools
+                from sheetir.agent.workbook_tools import WorkbookTools
+                book = [(Path(q["workbook"]).stem, q["workbook"], ir)]
+                extra = {"whatif": WhatIfTools(book, None, "eval"), "workbook": WorkbookTools(book)}
+            r = answer(q["question"], cat, llm, **extra)
             gold_sheets = {s["sheet"] for s in q.get("gold_sources", [])}
             first = r.searches[0] if r.searches else None
             hit = None
@@ -84,7 +91,7 @@ def run_question(q: dict, dataset: Path, system: str, rules_catalog: bool) -> di
                 hit = gold_sheets <= covered
             prov = {p["sheet"] for p in r.provenance}
             rec.update(reply=r.answer, steps=len(r.steps), grounded=r.grounded, stopped=r.stopped,
-                       sql_runs=r.sql_runs, retrieval_hit=hit,
+                       sql_runs=r.sql_runs, retrieval_hit=hit, tools=[s.tool for s in r.steps],
                        provenance_recall=(len(gold_sheets & prov) / len(gold_sheets)) if gold_sheets else None,
                        trace=[{"tool": s.tool, "args": s.args, "result": s.result} for s in r.steps])
     except Exception as e:  # noqa: BLE001 - a failed question is scored wrong, the run goes on
@@ -120,7 +127,7 @@ def detect_scores(dataset: Path, workbooks: list[str]) -> tuple[list[dict], list
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--dataset", required=True)
-    ap.add_argument("--system", choices=["b0", "b1", "b2"], default="b2")
+    ap.add_argument("--system", choices=["b0", "b1", "b2", "env"], default="b2")
     ap.add_argument("--out")
     ap.add_argument("--limit", type=int, help="first N questions only")
     ap.add_argument("--only", help="comma-separated question ids")
@@ -149,7 +156,7 @@ def main() -> None:
             mark = "PASS" if rec["correct"] else "FAIL"
             print(f"{mark} {rec['id']:<14} {rec['category']:<18} {rec['seconds']:6.1f}s  "
                   f"gold={rec['gold']!s:<24.24} reply={(rec.get('reply') or rec.get('error') or '')[:90]!r}")
-    det, fam = detect_scores(dataset, workbooks) if a.system == "b2" else (None, None)
+    det, fam = detect_scores(dataset, workbooks) if a.system in ("b2", "env") else (None, None)
     summary = summarize(records, det, fam)
     print(json.dumps(summary, ensure_ascii=False, indent=2))
     if a.out:

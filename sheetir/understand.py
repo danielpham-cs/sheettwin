@@ -222,17 +222,62 @@ def _readings(raw: str) -> list[tuple[float, float]]:
     return out
 
 
-def ungrounded_numbers(answer: str, sources: list[str], extra: tuple[float, ...] = ()) -> list[str]:
+MAX_OPERANDS = 40  # numbers of one answer tried as the operands of a figure the answer worked out
+MAX_RUN = 12       # … and how many written in a row may add up to it
+
+
+def _worked_out(readings: list[tuple[float, float]], pct: bool, before: list[list[float]],
+                after: list[list[float]]) -> bool:
+    """Whether a number is plain arithmetic on the answer's other numbers that are in a source (`before` it and
+    `after` it, each with the values it reads as): the sum, difference, product or quotient of two of them, the sum
+    of three or more written in a row, or, for a percentage, one as a share of another or the change between them."""
+    stated = [v for vs in before + after for v in vs][:MAX_OPERANDS]
+    runs = []
+    for side in (before, after):
+        for start in range(len(side)):
+            total = 0.0
+            for n, vs in enumerate(side[start:start + MAX_RUN], start=1):
+                if not vs:
+                    break
+                total += vs[0]
+                if n >= 3:
+                    runs.append(total)
+    for x, tol in readings:
+        def hit(y: float) -> bool:
+            return abs(y - x) <= tol
+        if any(hit(t) for t in runs):
+            return True
+        for i, a in enumerate(stated):
+            for j, b in enumerate(stated):
+                if i == j:
+                    continue
+                if hit(a + b) or hit(a - b) or hit(a * b) or (b and hit(a / b)):
+                    return True
+                if pct and a and (hit(100 * b / a) or hit(100 * (b - a) / a)):
+                    return True
+    return False
+
+
+def ungrounded_numbers(answer: str, sources: list[str], extra: tuple[float, ...] = (),
+                       derived: bool = False) -> list[str]:
     """Numbers in `answer` that appear in none of `sources` (to the precision the answer shows them; a percentage may
     stand for a fraction in the data, 15% for 0.15). `extra` holds numbers SheetIR vouches for, such as a row count.
-    A number written so that it reads two ways (1.234) is grounded when either reading is."""
+    A number written so that it reads two ways (1.234) is grounded when either reading is.
+
+    `derived`: a number in no source still counts when it is plain arithmetic on numbers of the answer that are in
+    one (_worked_out): "9,042 + 1 = 9,043" with 9,043 and 1 in a result. The arithmetic is done again here, so a sum
+    the model got wrong is still reported."""
     known = [float(n) for s in sources for n in re.findall(r"\d+(?:\.\d+)?", s)] + [float(x) for x in extra]
     text = _LIST_MARKER.sub("", _REFS.sub(" ", answer))
+    found = [(raw, bool(pct), _readings(raw)) for raw, pct in _NUMBER.findall(text)]
+    # each number's values that are in a source, as the answer writes them; none: the number is not grounded
+    values = [[x for x, tol in readings if any(abs(v - x) <= tol or (pct and abs(v * 100 - x) <= tol) for v in known)]
+              for _, pct, readings in found]
     out = []
-    for raw, pct in _NUMBER.findall(text):
-        if not any(abs(v - x) <= tol or (pct and abs(v * 100 - x) <= tol)
-                   for x, tol in _readings(raw) for v in known):
-            out.append(raw + ("%" if pct else ""))
+    for i, (raw, pct, readings) in enumerate(found):
+        if values[i] or (derived and _worked_out(readings, pct, values[:i], values[i + 1:])):
+            continue
+        out.append(raw + ("%" if pct else ""))
     return list(dict.fromkeys(out))
 
 

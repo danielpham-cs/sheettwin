@@ -169,6 +169,10 @@ and `propose_correction`, which records a pending correction (`C13`) for the use
 (`S12`) like a query result, so its numbers are checked the same way, and the reply lists the records it made
 (`records`).
 
+The agent can also try a change without recording anything: `sandbox_edit` types values or formulas into a scratch
+copy and recomputes it with the twin (`Engine.preview`), in memory. That is how it checks a fix before proposing
+it, or answers "what would change if this were fixed?" ([chat](chat.md#the-workbook-environment)).
+
 | Method | Path | |
 |---|---|---|
 | `POST` | `/api/projects/{pid}/scenarios` | `{workbook, changes, parent?, reset?, outputs?, note?, save?, by?}`; `save: false` computes without recording |

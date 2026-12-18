@@ -1,8 +1,8 @@
 "use client";
 
 import {
-  AlertTriangle, ArrowUp, BookOpen, Bot, ChartLine, ChartPie, Check, ChevronRight, CircleCheck, Cloud, Copy, CornerDownRight, Crosshair, Database, FileSpreadsheet, FolderOutput, GitBranch, Grid3x3,
-  Lightbulb, ListTree, Lock, MessageSquareText, Network, RotateCcw, Search, Settings2, Sparkles, SquarePen, Table2, User,
+  AlertTriangle, ArrowUp, BookOpen, Bot, ChartLine, ChartPie, Check, ChevronRight, CircleCheck, Cloud, Copy, CornerDownRight, Crosshair, Database, FileSpreadsheet, FlaskConical, FolderOutput, GitBranch, Grid3x3,
+  Lightbulb, ListTree, Lock, Map as MapIcon, MessageSquareText, Network, RotateCcw, ScanSearch, Search, Settings2, Sparkles, SquarePen, Table2, Target, User,
 } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -23,7 +23,33 @@ import { useChartPalette } from "@/lib/theme";
 
 const TOOL_ICONS: Record<string, typeof Search> = {
   search_catalog: Search, describe_table: Table2, run_sql: Database, make_chart: ChartLine, final_answer: CircleCheck,
+  // the workbook environment: looking at the workbook itself, and trying a change in the sandbox
+  workbook_map: MapIcon, find_cells: ScanSearch, read_range: Grid3x3, trace_cell: Network, list_issues: AlertTriangle,
+  sandbox_edit: FlaskConical,
+  // the twin
+  model_cells: ListTree, what_if: GitBranch, sensitivity: ChartLine, goal_seek: Target, propose_correction: SquarePen,
+  find_values: Search, propose_value_change: SquarePen,
 };
+
+/** What a step was about, in a few words: the query, the range read, the cell traced, the edits tried. */
+function stepDetail(step: AgentStep): string | null {
+  const a = step.args ?? {};
+  const text = (v: unknown) => (typeof v === "string" || typeof v === "number" ? String(v) : "");
+  const pairs = (v: unknown) => v && typeof v === "object"
+    ? Object.entries(v as Record<string, unknown>).slice(0, 3).map(([k, x]) => `${k} = ${text(x)}`).join(", ") : "";
+  switch (step.tool) {
+    case "search_catalog": case "find_cells": case "model_cells": case "find_values": return text(a.query) || null;
+    case "describe_table": return text(a.card_id) || null;
+    case "read_range": return text(a.range) || null;
+    case "trace_cell": return [text(a.cell), text(a.direction)].filter(Boolean).join(" · ") || null;
+    case "list_issues": return [text(a.severity), text(a.kind), text(a.sheet), text(a.cell)].filter(Boolean).join(" · ") || null;
+    case "sandbox_edit": case "propose_correction": return pairs(a.edits) || null;
+    case "what_if": return pairs(a.changes) || null;
+    case "sensitivity": return text(a.target) || null;
+    case "goal_seek": return a.target ? `${text(a.target)} = ${text(a.goal)} · ${text(a.changing)}` : null;
+    default: return null;
+  }
+}
 
 /** "Sheet!A1" for the first cell of a source range, quoted when the sheet name needs it. */
 function firstCell(p: Provenance) {
@@ -175,9 +201,18 @@ function StepLine({ step }: { step: AgentStep }) {
   const Icon = TOOL_ICONS[step.tool] ?? Sparkles;
   const err = step.result?.error as string | undefined;
   const sql = step.tool === "run_sql" ? String(step.args.sql ?? "") : null;
-  const detail = step.tool === "search_catalog" ? String(step.args.query ?? "")
-    : step.tool === "describe_table" ? String(step.args.card_id ?? "") : null;
+  const detail = stepDetail(step);
   const rows = typeof step.result?.row_count === "number" ? (step.result.row_count as number) : null;
+  // what a workbook tool came back with, counted in its own terms
+  const r = step.result ?? {};
+  const num = (v: unknown) => (typeof v === "number" ? v : null);
+  const a = t.chat.agent;
+  const count = err ? null
+    : step.tool === "read_range" && num(r.cells) !== null ? a.cells(num(r.cells)!)
+    : step.tool === "find_cells" && num(r.found) !== null ? a.found(num(r.found)!)
+    : step.tool === "list_issues" && num(r.matching) !== null ? a.issues(num(r.matching)!)
+    : step.tool === "sandbox_edit" && num(r.cells_that_change) !== null ? a.changed(num(r.cells_that_change)!)
+    : null;
   return (
     <li className="flex gap-2.5">
       <span className={`mt-0.5 grid size-5 shrink-0 place-items-center rounded-md ${err ? "bg-amber-500/15 text-amber-300" : "bg-white/5 text-cyan-300"}`}>
@@ -188,6 +223,8 @@ function StepLine({ step }: { step: AgentStep }) {
           <b className="font-medium text-zinc-100">{t.chat.agent.tools[step.tool] ?? step.tool}</b>
           {detail && <span className="text-zinc-500"> · {detail}</span>}
           {rows !== null && <span className="text-zinc-500"> · {t.chat.agent.rows(rows)}</span>}
+          {count && <span className="text-zinc-500"> · {count}</span>}
+          {step.tool === "sandbox_edit" && !err && <span className="ml-1.5 rounded bg-violet-500/15 px-1.5 py-px text-violet-200">{a.sandbox}</span>}
           <span className="text-zinc-600"> · {step.seconds}s</span>
         </p>
         {step.thought && <p className="text-zinc-500">{step.thought}</p>}
@@ -304,6 +341,55 @@ function MethodBlock({ methods }: { methods: AnswerMethod[] }) {
   );
 }
 
+type SandboxRow = {
+  cell: string; label?: string; before?: unknown; after?: unknown; delta?: number;
+  contents_before?: string; contents_after?: string;
+};
+
+/** What the agent tried in its sandbox, from its last sandbox step: the cells it typed into with their contents,
+ * before and after, and the first cells whose value follows. The stored workbook is not changed by any of it. */
+function SandboxBlock({ steps, onCell }: { steps: AgentStep[]; onCell: (cell: string) => void }) {
+  const { t } = useI18n();
+  const a = t.chat.agent;
+  const last = [...steps].reverse().find((s) => s.tool === "sandbox_edit" && !s.result?.error && s.result?.edited);
+  if (!last) return null;
+  const r = last.result as { sandbox?: Record<string, string>; edited?: SandboxRow[]; effects?: SandboxRow[]; cells_that_change?: number };
+  const edited = r.edited ?? [];
+  if (!edited.length) return null;
+  const effects = (r.effects ?? []).slice(0, 4);
+  const show = (v: unknown) => typeof v === "number" ? v.toLocaleString(t.locale, { maximumFractionDigits: 4 })
+    : v === null || v === undefined || v === "" ? "—" : String(v);
+  const line = (x: SandboxRow, typed?: string) => (
+    <div key={x.cell} className="flex flex-wrap items-baseline gap-x-2">
+      <code role="button" onClick={() => onCell(x.cell)} className="cursor-pointer font-mono text-violet-100 hover:text-white">{x.cell}</code>
+      {typed !== undefined && (
+        <span className="flex flex-wrap items-baseline gap-x-1.5 font-mono">
+          {x.contents_before ? <code className="text-zinc-500 line-through decoration-zinc-600">{x.contents_before}</code> : null}
+          {x.contents_before ? <span className="text-zinc-600">→</span> : null}
+          <code className="text-zinc-300">{typed || "—"}</code>
+        </span>
+      )}
+      <span className="flex items-baseline gap-x-1.5">
+        <span className="tabular-nums text-zinc-400">{show(x.before)}</span>
+        <span className="text-zinc-600">→</span>
+        <span className="tabular-nums font-medium text-zinc-100">{show(x.after)}</span>
+      </span>
+    </div>
+  );
+  return (
+    <div className="mt-3 rounded-lg border border-violet-400/20 bg-violet-500/[0.06] px-3 py-2 text-xs text-zinc-300">
+      <p className="mb-1 flex items-center gap-1.5 font-medium text-violet-100">
+        <FlaskConical className="size-3.5" />{a.sandboxTitle}<span className="font-normal text-zinc-500">· {a.sandbox}</span>
+      </p>
+      <div className="space-y-0.5">{edited.map((x) => line(x, x.contents_after ?? r.sandbox?.[x.cell] ?? ""))}</div>
+      {typeof r.cells_that_change === "number" && (
+        <p className="mt-1.5 text-zinc-500">{a.changed(r.cells_that_change)}</p>
+      )}
+      {effects.length > 0 && <div className="mt-0.5 space-y-0.5">{effects.map((x) => line(x))}</div>}
+    </div>
+  );
+}
+
 /** The agent's answer: model and number check, its chart, how it was computed, the sheets it read, and its steps. */
 function AgentMeta({ meta, workbook, onOpenSource, onOpenRows }: {
   meta: NonNullable<Message["meta"]>; workbook?: string | null; onOpenSource: (cell: string, workbook?: string) => void;
@@ -315,6 +401,7 @@ function AgentMeta({ meta, workbook, onOpenSource, onOpenRows }: {
     <>
       {meta.chart && <ChartBlock chart={meta.chart} />}
       {!!meta.method?.length && <MethodBlock methods={meta.method} />}
+      <SandboxBlock steps={steps} onCell={(cell) => onOpenSource(cell, workbook ?? undefined)} />
       <div className="mt-4 space-y-3 border-t border-white/5 pt-3 text-xs">
         <div className="flex flex-wrap items-center gap-2">
           <span className="flex items-center gap-1.5 rounded-lg bg-blue-500/10 px-2 py-0.5 text-blue-200">

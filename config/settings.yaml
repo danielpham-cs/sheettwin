@@ -48,7 +48,9 @@ relations:
   sample_distinct: 5000
 
 agent:
-  max_steps: 8
+  max_steps: 10
+  environment: true              # the chat agent also gets the workbook itself (cells, formulas, traces, issues, a
+                                 # sandbox to try a fix in); false: only the clean tables and the what-if tools
   thinking: false
   sql_timeout_s: 10
   max_rows_to_llm: 30

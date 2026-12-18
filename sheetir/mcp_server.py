@@ -1,5 +1,6 @@
-"""SheetTwin as a Model Context Protocol server: any MCP client (Claude Desktop, Claude Code, an IDE agent) gets the
-tools the built-in chat agent has, over workbooks SheetTwin has already parsed.
+"""SheetTwin as a Model Context Protocol server: any MCP client (Claude Desktop, Claude Code, an IDE agent) gets
+tools over workbooks SheetTwin has already parsed: the clean tables, the audit's issues, cell traces and the twin.
+The chat agent's sandbox and its proposals (sheetir/agent/workbook_tools.py, whatif_tools.py) are not served.
 
     sheetir mcp --data data                      stdio, for a client that starts the server itself
     sheetir mcp --data data --http --port 8770   streamable HTTP at http://127.0.0.1:8770/mcp

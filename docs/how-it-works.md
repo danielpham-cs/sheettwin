@@ -43,7 +43,9 @@ flowchart LR
     DB --> TW["Python twin, V1 / V2<br/>transpile.py · xl.py · twin.py"]
     TW --> WI["What-if, sensitivity, goal seek<br/>whatif.py"] --> HI[("history.db<br/>history.py")]
     DB --> CAT["Clean tables + catalog<br/>clean/ · catalog/ (DuckDB)"]
-    CAT --> AG["Query agent<br/>agent/"]
+    CAT --> AG["Agent and its environment<br/>agent/"]
+    DB --> AG
+    ISS --> AG
     WI --> AG
     AG <--> GW["LLM gateway<br/>llm.py"] <--> M["OpenAI-compatible endpoint<br/>(Ollama, vLLM, llama.cpp, cloud)"]
     ISS & TW & HI & AG --> API["FastAPI<br/>web/app.py"] --> UI["Browser app<br/>frontend/ (Next.js)"]

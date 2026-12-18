@@ -17,6 +17,7 @@ from __future__ import annotations
 from .. import xl
 from ..history import History, HistoryError
 from ..whatif import Engine, WhatIfError, result_fingerprint, show
+from .workbook_tools import pick_workbook
 
 NAMES = ("model_cells", "what_if", "sensitivity", "goal_seek", "propose_correction")
 MAX_ROWS = 30
@@ -66,8 +67,7 @@ class WhatIfTools:
         if which in (None, ""):
             wid, name, db = self.workbooks[0]
         else:
-            w = str(which).strip().lower()
-            hit = [x for x in self.workbooks if x[0] == w or x[1].lower() == w or x[1].lower().rsplit(".", 1)[0] == w]
+            hit = pick_workbook(self.workbooks, which)
             if not hit:
                 raise WhatIfError(f"no workbook {which!r}: use one of " +
                                   ", ".join(f"{n} ({i})" for i, n, _ in self.workbooks))
