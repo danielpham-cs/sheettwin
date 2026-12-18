@@ -440,6 +440,33 @@ class WorkbookTools:
         finally:
             con.close()
 
+    def rows_by_label(self, which, sheet: str, column: str, text) -> list[tuple[str, str]]:
+        """The label cells of a table's rows on `sheet` that hold every word of `text`: [(cell id, label)], in the
+        sheet's order. A row's label cell is named Table["label"].column, or Table.total.column in the table's total
+        row, whether or not the row is in the SQL table (a total or subtotal row is not): this is how run_sql can
+        say that a row it did not find is on the sheet."""
+        words = _words(text)
+        if not words:
+            return []
+        try:
+            _, _, db = self._book(which)
+            con = _ro(db)
+        except (LookupError, sqlite3.Error):
+            return []
+        try:
+            out = []
+            for cid, value, cached, formula in con.execute(
+                    "SELECT cell_id, value, cached, formula FROM cells WHERE sheet = ? AND (semantic LIKE ? OR "
+                    "semantic LIKE ?) ORDER BY row, col", (sheet, f"%].{column}", f"%.total.{column}")):
+                v = _value(value, cached, formula)
+                if isinstance(v, str) and all(w in _plain(v) for w in words):
+                    out.append((cid, " ".join(v.split())))
+            return out
+        except sqlite3.Error:
+            return []
+        finally:
+            con.close()
+
     def _reads_it(self, con, cid: str) -> list[str]:
         """The cells whose formula reads `cid`, directly or inside a range."""
         ref = parse_ref(cid)
