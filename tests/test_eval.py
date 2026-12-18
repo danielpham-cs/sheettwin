@@ -21,6 +21,12 @@ def test_answers_are_scored_by_type():
     assert correct(num, "Tổng là **4.397,7 triệu đồng**.")
     assert correct(num, "Total: 4,397.7")
     assert not correct(num, "Tổng là 4.3977 triệu đồng")
+    # a negative figure keeps its sign, whichever minus the reply writes; a range or a name is not a negative
+    neg = {"answer_type": "number", "answer": -0.0427, "tolerance": 5e-4}
+    assert correct(neg, "-0.0427") and correct(neg, "It is **\u22120.0427** (\u22124.27%).")
+    assert not correct(neg, "0.0427") and not correct(neg, "between 2025-0.0427")
+    assert correct({"answer_type": "number", "answer": 2026}, "the average over 2022-2026")
+    assert not correct({"answer_type": "number", "answer": 3250}, "it fell to -3,250")
     text = {"answer_type": "text", "answer": "tháng 12", "accept": ["tháng 12", "t12", "2026-12"]}
     assert correct(text, "Tháng **12** có doanh thu cao nhất")
     assert not correct(text, "Tháng 1 có doanh thu cao nhất")
