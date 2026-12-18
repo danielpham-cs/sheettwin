@@ -190,7 +190,7 @@ verified code, so the same file always gives the same findings.
 | **Enron Errors Corpus** (36 documented errors in 29 workbooks) | Totals that stop short: 7 of the 15 range errors found at the documented cells (earlier rules: 2); of the 43 such issues raised, 38 are at documented errors |
 | **180 questions** on 30 generated messy workbooks | 100% correct, against 38.3% for pasting the workbook into the prompt and 73.3% for the same agent on raw sheets |
 | **StatSheets** table detection (294 tables) | F1 78.0% at IoU ≥ 0.8 |
-| **Local model on 2× Intel Arc Pro B70** (sample workbook, 3 questions) | 86 tokens/s; a chat answer in 2.3–6.2 s |
+| **Local model on 2× Intel Arc Pro B70** | 86 tokens/s decoding; a typical answer from the agent in 6 to 8 s |
 
 More, with how each was measured: [benchmarks](docs/benchmarks.md).
 
@@ -200,20 +200,26 @@ Built for the 2026 ASUS UGen AI League hackathon, this setup keeps everything on
 language model run side by side on a workstation with two Intel Arc Pro B70 cards (32 GB each), and the chat never
 calls an outside AI service.
 
-![One workstation holds everything: the browser where you ask, SheetTwin on the CPU (it reads the file, finds the mistakes, recalculates and runs the agent) and the AI model, Qwen3.6-35B-A3B served by vLLM for Intel XPU. At 37.5 GB the model is too big for one card, so it is split across two Arc Pro B70 cards of 32 GB each. No outside AI service is used and nothing leaves the machine: 86 tokens per second, an answer in 2.3 to 6.2 s, and it works offline](docs/images/intel-arc.png)
+![One workstation holds everything: the browser where you ask, SheetTwin on the CPU (it reads the file, finds the mistakes, recalculates and runs the agent) and the AI model, Qwen3.6-35B-A3B served by vLLM for Intel XPU. At 37.5 GB the model is too big for one card, so it is split across two Arc Pro B70 cards of 32 GB each. No outside AI service is used and nothing leaves the machine: 86 tokens per second, a typical answer in 6 to 8 s, and it works offline](docs/images/intel-arc.png)
 
 - **The model needs both cards.** Qwen3.6-35B-A3B in FP8 (open weights, mixture-of-experts) is 37.5 GB, more than one
   32 GB card holds, so vLLM splits it across the two with tensor parallelism (`--tensor-parallel-size 2`).
-- **The serving stack was chosen by measurement.** We ran the same questions on four backends on this machine; moving
-  from eager execution to vLLM's XPU graph took decoding from 3.5 to 86 tokens per second:
+- **The serving stack was chosen by measurement.** We asked the same three questions about a sample workbook on four
+  backends on this machine; moving from eager execution to vLLM's XPU graph took decoding from 3.5 to 86 tokens per
+  second, about 25 times faster:
 
-  | Backend | Cards | Decode | A chat answer |
+  | Backend | Cards | Decode | Each of the three answers |
   |---|---|---|---|
   | vLLM 0.26 FP8, eager | 2 | 3.5 tok/s | 78–115 s |
   | llama.cpp SYCL, GGUF Q5_K_M | 1 | 91 tok/s | 4.8–8.9 s |
   | **vLLM 0.33 FP8 + XPU graph (what we run)** | 2 | 86 tok/s | **2.3–6.2 s** |
   | vLLM AWQ int4 | – | fails: MoE kernel error on XPU | – |
 
+- **A typical answer from the agent takes 6 to 8 s.** The table above is from November 2026, with the chat as it was
+  then. Today the agent takes a median of three steps per question, each one a call to the model. Over the 432
+  questions of three question sets (the 180 generated ones and two sets about published workbooks, run on 18
+  December 2026), the median answer took 6.3, 6.4 and 7.8 s per set, and 156 of the 179 questions of the largest
+  published set were answered in under 10 s.
 - **A model this size is enough, because the model is not asked to do the hard part.** Table structure, formulas and
   recalculation are worked out by code before the model is called; the model chooses a tool, writes one query and
   words the answer (see [How it works](#how-it-works)). Only the language model uses the GPUs.
