@@ -42,7 +42,13 @@ def test_the_map_names_the_sheets_tables_and_issues(env):
     sheets = {s["sheet"]: s for s in v["sheets"]}
     assert list(sheets) == ["Inputs", "Materials", "Quote", "Report"]
     assert sheets["Quote"]["used_range"] == "A1:J22" and sheets["Quote"]["formulas"] == 104
-    assert sheets["Quote"]["tables"][0] == {"name": "quote", "range": "A1:J21", "header_row": 1, "total_row": 22}
+    quote = sheets["Quote"]["tables"][0]
+    assert {k: quote[k] for k in ("name", "range", "header_row", "total_row")} == \
+        {"name": "quote", "range": "A1:J21", "header_row": 1, "total_row": 22}
+    # what the table holds: its headings and first rows, so the model need not guess from the sheet's name
+    assert quote["columns"][:3] == ["Product", "Material", "Copper (kg)"] and quote["columns"][-1] == "Margin"
+    assert quote["first_rows"][0].startswith("Motor housing A | CU | 1.8")
+    assert any(label == "Copper price (TWD/kg) 285" for label in sheets["Inputs"]["labels"])
     assert v["issues_by_severity"]["high"] == 2 and res["result_id"] == "v1"
 
 
@@ -143,6 +149,72 @@ def test_nothing_on_disk_changes(folder, tmp_path):
         assert "error" not in env.dispatch(tool, args)
     cmp = filecmp.dircmp(before, folder)
     assert not cmp.diff_files and not cmp.left_only and not cmp.right_only
+
+
+@pytest.fixture(scope="module")
+def postings(tmp_path_factory):
+    """A trading book whose deals look their price up on a sheet of posted crude prices, as Enron's did: the sheet
+    is called "Postings", which reads as bookkeeping unless its contents are shown."""
+    import datetime as dt
+
+    from openpyxl import Workbook
+
+    d = tmp_path_factory.mktemp("postings") / "abcdef012345"
+    d.mkdir()
+    wb = Workbook()
+    p = wb.active
+    p.title = "Postings"
+    p.append(["Posting:", "01-186"])
+    p.append(["Date:", dt.datetime(2001, 11, 14)])
+    for crude, price in [("WTI", 16.5), ("WTS", 11.75), ("LLS", 15.75)]:
+        p.append([crude, price])
+    p["A9"], p["B9"], p["C9"] = "DEL_POINT_CD", "Posting", "Price"
+    points = [("CUSHING", "WTI"), ("ST.JAMES", "LLS"), ("MIDLAND", "WTS"), ("ADAIR", "WTI")]
+    for i, (point, crude) in enumerate(points, start=10):
+        p[f"A{i}"], p[f"B{i}"], p[f"C{i}"] = point, crude, f"=VLOOKUP(B{i},$A$3:$B$5,2,FALSE)"
+    deals = wb.create_sheet("Deals")
+    deals.append(["DEAL NUMBER", "COUNTER PARTY", "SWAP_QTY", "DEL_POINT_CD", "Posting", "Notional Value"])
+    rows = [("Y23916.2", "AMOCOPROD", -15500, "CUSHING"), ("Y23916.1", "AMOCOPROD", 15500, "ST.JAMES"),
+            ("YE5034.1", "BAYOILUSALIM", 20000, "MIDLAND"), ("YE5035.1", "BAYOILUSALIM", -5000, "ADAIR"),
+            ("Q60823.1", "CONAGRAENESER", -90000, "CUSHING")]
+    for r, (deal, party, qty, point) in enumerate(rows, start=2):
+        deals.append([deal, party, qty, point, f"=VLOOKUP(D{r},Postings!$A$10:$C$13,3,FALSE)", f"=C{r}*E{r}"])
+    wb.save(d / "book.xlsx")
+    build_ir(d / "book.xlsx", d / "ir.db")
+    return WorkbookTools([(d.name, "book.xlsx", d / "ir.db")])
+
+
+def test_the_map_shows_what_a_sheet_holds_and_how_sheets_use_each_other(postings):
+    import json
+
+    _, v = view(postings, "workbook_map")
+    sheet = next(s for s in v["sheets"] if s["sheet"] == "Postings")
+    shown_of_it = json.dumps(sheet, ensure_ascii=False)
+    assert "WTI" in shown_of_it and "16.5" in shown_of_it and "2001-11-14" in shown_of_it
+    assert "00:00:00" not in shown_of_it  # a date's midnight is left out
+    lookups = {(x["on"], x["looks_up"]): x for x in v["links"]["lookups"]}
+    deals = lookups[("Deals", "Postings!A10:A13")]
+    assert deals["function"] == "VLOOKUP" and deals["returns"] == "Postings!C10:C13" and deals["cells"] == 5
+    assert lookups[("Postings", "Postings!A3:A5")]["cells"] == 4
+    assert {"sheet": "Deals", "reads_from": "Postings", "cells": 5} in v["links"]["reads_other_sheets"]
+
+
+def test_the_rules_say_to_describe_a_sheet_from_its_contents(env):
+    assert "never from its name alone" in env.prompt() and "`links`" in env.prompt()
+
+
+def test_a_large_map_is_made_to_fit():
+    import json
+
+    from sheetir.agent.workbook_tools import MAP_MAX_CHARS, _fit
+
+    table = {"name": "t", "range": "A1:Z500", "columns": ["a" * 28] * 10, "first_rows": ["x" * 90] * 3}
+    view = {"workbook": "big.xlsx", "sheets": [{"sheet": f"S{i}", "labels": ["l" * 48] * 12,
+                                                 "tables": [dict(table) for _ in range(12)]} for i in range(20)]}
+    _fit(view)
+    assert len(json.dumps(view, ensure_ascii=False)) <= MAP_MAX_CHARS
+    # what is left out is counted, not dropped silently; the last sheets give way first
+    assert view["sheets"][0]["more_tables"] == 8 and view["sheets"][-1]["more_tables"] == 11
 
 
 class Scripted:

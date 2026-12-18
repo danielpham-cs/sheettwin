@@ -117,7 +117,7 @@ a table, a formula that differs from its column, a number twenty others are calc
 
 | Tool | Arguments | What it returns |
 |---|---|---|
-| `workbook_map` | `workbook?` | The sheets with their used range, cell and formula counts, the tables found on them (range, header and total row), the issues counted, and the labelled inputs |
+| `workbook_map` | `workbook?` | The sheets with their used range, cell and formula counts, what each sheet says outside its tables (titles, notes, labelled figures), the tables found on them (range, header and total row, column headings, first rows), how the sheets use each other (lookups by the range they look in, formulas that read another sheet), the issues counted, and the labelled inputs. Cut to fit 6,400 characters |
 | `find_cells` | `query`, `sheet?`, `workbook?` | Cells whose text or name holds the words. A label comes with the cells to its right and below it; a cell inside a table is found by its row's label and its column's heading ("income tax expense 2023") |
 | `read_range` | `range`, `workbook?` | Every cell of a range, row by row, as `A1=value` with `{=formula}` after a formula cell (at most 260 cells) |
 | `trace_cell` | `cell`, `direction?`, `depth?`, `workbook?` | The cells a cell is calculated from (`precedents`), or the cells calculated from it (`dependents`), level by level, each with its value and formula |
