@@ -152,6 +152,60 @@ def test_form_field_above_header_is_not_a_group_header(run):
     assert [f["header"] for f in fields(con)] == ["Item", "Qty", "Price"]
 
 
+def test_title_block_of_form_fields_over_a_wider_table_is_not_its_header(run):
+    # 'Label: | <text merged over B:D>' lines, group labels from the third column on, then a header twice as wide
+    def fill(ws):
+        put(ws, [["Date updated:", "January 2026"],
+                 ["Created by:", "Research desk"],
+                 ["Data website:", "https://example.com/data"],
+                 ["Variable definitions:", "https://example.com/variables"],
+                 [None, None, "Gross income based", "Net income based"],
+                 ["Industry name", "Number of firms", "Gross margin", "Net margin", "Pre-tax margin",
+                  "After-tax margin", "EBITDA/Sales", "R&D/Sales"],
+                 ["Advertising", 52, 0.36, 0.01, 0.13, 0.10, 0.14, 0.03],
+                 ["Aerospace", 79, 0.17, 0.05, 0.10, 0.09, 0.11, 0.04],
+                 ["Air transport", 23, 0.25, 0.03, 0.06, 0.05, 0.10, 0.01],
+                 ["Apparel", 37, 0.52, 0.04, 0.11, 0.10, 0.13, 0.02]])
+        for r in range(1, 5):
+            ws.merge_cells(start_row=r, start_column=2, end_row=r, end_column=4)
+            ws.cell(r, 1).font = Font(bold=True)
+            for c in (ws.cell(r, 1), ws.cell(r, 2)):
+                c.fill = PatternFill("solid", fgColor="DDDDDD")
+        ws.merge_cells("D5:F5")
+        ws.merge_cells("G5:H5")  # merged and left empty
+        for c in (ws["C5"], ws["D5"]):
+            c.font = Font(bold=True)
+        for c in ws[6]:
+            c.border = Border(bottom=Side(style="thin"))
+    con = run(fill)
+    (t,) = tables(con)
+    assert (t["header_top"], t["header_row"], t["row_start"], t["row_end"]) == (5, 6, 7, 10)
+    assert (t["col_start"], t["col_end"], t["key_col"]) == (1, 8, 1)
+    assert [f["header"] for f in fields(con)] == [
+        "Industry name", "Number of firms", "Gross income based / Gross margin", "Net income based / Net margin",
+        "Net income based / Pre-tax margin", "Net income based / After-tax margin", "EBITDA/Sales", "R&D/Sales"]
+
+
+def test_styled_text_header_keeps_its_table_when_the_numbers_start_lower_down(run):
+    # three rows of text under the header, numbers from the fourth on: the row over the numbers is no new header
+    def fill(ws):
+        put(ws, [["Batch", "Yield", "Scrap"],
+                 ["B-01", "n/a", "n/a"],
+                 ["B-02", "n/a", "n/a"],
+                 ["B-03", "void", "void"],
+                 ["B-04", 0.93, 12],
+                 ["B-05", 0.95, 9],
+                 ["B-06", 0.91, 15]])
+        for c in ws[1]:
+            c.font = Font(bold=True)
+            c.border = Border(bottom=Side(style="thin"))
+    con = run(fill)
+    (t,) = tables(con)
+    assert (t["header_top"], t["header_row"], t["row_start"], t["row_end"]) == (None, 1, 2, 7)
+    assert (t["col_start"], t["col_end"]) == (1, 3)
+    assert [f["header"] for f in fields(con)] == ["Batch", "Yield", "Scrap"]
+
+
 def test_single_blank_row_inside_body(run):
     def fill(ws):
         put(ws, [["Item", "Qty", "Price", "Amount"],
