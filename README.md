@@ -42,7 +42,7 @@ model goes on from there until it can answer (`sheetir/agent/`).
 
 | The agent can | Tools | What SheetTwin does |
 |---|---|---|
-| **See where things are** | `workbook_map` | Lists the sheets with their used range, the tables on them and the issues counted |
+| **See where things are** | `workbook_map` | Lists the sheets with their used range, what each says outside its tables, the tables on them with their headings and first rows, how the sheets use each other (lookups, formulas reading another sheet) and the issues counted |
 | **Find a cell from words** | `find_cells` | Searches labels and cell names; a cell inside a table is found by its row's label and its column's heading |
 | **Read cells** | `read_range` | Returns each cell of a range with its value and, for a formula cell, its formula |
 | **Follow a calculation** | `trace_cell` | Walks the cells a cell is calculated from, or the cells calculated from it, level by level |

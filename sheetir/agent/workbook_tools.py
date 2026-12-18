@@ -51,11 +51,30 @@ MAX_NEAR_TEXT = 40    # a label next to a found cell
 NEIGHBOURS = 5
 MAX_DEPTH = 6
 UNTRUSTED = ("not_recomputed", "failed", "depends_on_failed")
+# what workbook_map shows of each sheet's contents, so the model describes a sheet from what it says, not its name
+MAP_LABELS = 12          # a sheet's labels: titles, notes and labelled figures outside its tables
+MAP_LABEL_CHARS = 48     # … each cut to this
+MAP_SHEET_CHARS = 420    # … all of a sheet's together
+MAP_TEXT_BUDGET = 3600   # … all the sheets' together, shared out evenly
+MAP_SCAN_LABELS = 3000   # text cells read on a sheet to find them
+MAP_RUN = 4              # this many labels in a line (down a column, along a row) are shown as one item
+MAP_COLUMNS = 10         # a table's column headings
+MAP_SAMPLE_ROWS = 3      # a table's first rows, for the first tables of a sheet
+MAP_SAMPLE_TABLES = 4
+MAP_SAMPLE_CHARS = 90    # … each row cut to this
+MAP_HEADING_CHARS = 28
+MAP_LINKS = 12           # lookups, and pairs of sheets one reads the other
+MAP_MAX_CHARS = 6400     # the whole map, as JSON: the loop cuts a tool's result at 7,000 (loop.MAX_RESULT_CHARS)
+AUTO_HEADING = re.compile(r"col_\d+")  # the name SheetIR gives a column with no heading
+TIME_ZERO = re.compile(r"(?<=\d)[T ]00:00:00\b")  # a date's midnight, which says nothing
 
 PROMPT = """Workbook tools (the workbook as Excel has it: cells, formulas, how cells feed each other, what the audit
 found, and a sandbox to try a change in). Workbooks: {workbooks}.
-- workbook_map {{"workbook": str?}}: the sheets with their used range, the tables found on them and the issues counted.
-  Use it when you do not know where something is.
+- workbook_map {{"workbook": str?}}: the sheets with their used range; what each sheet says outside its tables
+  (`labels`: titles, notes, labelled figures); its tables with their column headings and first rows; how the sheets
+  use each other (`links`: lookups such as VLOOKUP and the range they look in, formulas that read another sheet); and
+  the issues counted. Use it first for what a workbook or a sheet is about, and when you do not know where something
+  is.
 - find_cells {{"query": str, "sheet": str?, "workbook": str?}}: cells whose text or name contains the words. A label
   ("tax rate") comes with the cells to its right and below, where its value usually is. A cell inside a table is
   named by its row's label and its column's heading: "income tax expense 2023" finds that row's cells of 2023, each
@@ -71,6 +90,12 @@ found, and a sandbox to try a change in). Workbooks: {workbooks}.
   values or formulas ("=SUM(B2:B8)") into a scratch copy of the workbook and recompute it. Returns every cell whose
   value changes, before and after. Edits add up over calls until reset. The real workbook never changes.
 Rules for these tools:
+- What a workbook or a sheet is about: say it from what workbook_map shows of it (labels, column headings, first
+  rows, links), never from its name alone. A name can mean several things: a sheet called "Postings" may hold posted
+  prices rather than bookkeeping entries, "CL" may be a crude oil contract rather than chlorine. Decide from the
+  contents; when the map shows too little of a sheet, read_range its top rows. If all you know of a sheet is its
+  name, say so instead of guessing. Say how the sheets feed each other when the links show it (one sheet's prices
+  looked up from another).
 - The SQL tables hold only the body rows of the tables SheetTwin found. Everything else is read from the cells: how a
   number is calculated, a formula, a total or subtotal row, a rate or assumption typed outside a table, a small side
   table, a note. When the tables do not have what the question asks about, look in the cells (find_cells, then
@@ -126,6 +151,46 @@ def shown(v, limit: int = MAX_TEXT) -> str:
         return str(int(v)) if v.is_integer() and abs(v) < 1e15 else f"{v:.10g}"
     text = " ".join(str(v).split())
     return json.dumps(text if len(text) <= limit else text[:limit] + "…", ensure_ascii=False)
+
+
+def _label(v, limit: int) -> str:
+    """A text as one line of at most `limit` characters."""
+    text = TIME_ZERO.sub("", " ".join(str(v).split())) if v is not None else ""
+    return text if len(text) <= limit else text[:limit - 1] + "…"
+
+
+def _fit(view: dict) -> None:
+    """Make a workbook map fit MAP_MAX_CHARS, so the loop never cuts it mid-way. What goes first, sheet by sheet from
+    the last one up: the tables' first rows, the sheets' labels, tables past the fourth, column headings past the
+    fourth, tables past the first, the remaining headings. A sheet says how many tables it no longer shows."""
+    def size():
+        return len(json.dumps(view, ensure_ascii=False, default=str))
+
+    def cut_tables(s, keep):
+        tables = s.get("tables", [])
+        if len(tables) > keep:
+            s["more_tables"] = s.get("more_tables", 0) + len(tables) - keep
+            s["tables"] = tables[:keep]
+
+    def cut_columns(s, keep):
+        for t in s.get("tables", []):
+            if "columns" in t and len(t["columns"]) > keep:
+                t["columns"] = t["columns"][:keep] + (["…"] if keep else [])
+            if not keep:
+                t.pop("columns", None)
+
+    steps = (lambda s: [t.pop("first_rows", None) for t in s.get("tables", [])],
+             lambda s: s.pop("labels", None),
+             lambda s: cut_tables(s, 4),
+             lambda s: cut_columns(s, 4),
+             lambda s: cut_tables(s, 1),
+             lambda s: cut_columns(s, 0))
+    sheets = [s for s in view["sheets"] if not s.get("empty")]
+    for step in steps:
+        for s in reversed(sheets):
+            if size() <= MAP_MAX_CHARS:
+                return
+            step(s)
 
 
 STOP = frozenset("""a an and are as at by calculate calculated calculation cell cells do does for formula formulas from how
@@ -299,19 +364,33 @@ class WorkbookTools:
         try:
             issues = dict(con.execute(
                 "SELECT c.sheet, COUNT(*) FROM issues i JOIN cells c ON c.cell_id = i.cell_id GROUP BY c.sheet"))
+            headings: dict[int, list[str]] = {}
+            for tid, header in con.execute("SELECT table_id, header FROM fields ORDER BY table_id, col"):
+                text = _label(header, MAP_HEADING_CHARS)
+                if text and not AUTO_HEADING.fullmatch(text):
+                    headings.setdefault(tid, []).append(text)
             tables: dict[str, list[dict]] = {}
-            for tname, sheet, hdr, r1, r2, c1, c2, total in con.execute(
-                    "SELECT name, sheet, header_row, row_start, row_end, col_start, col_end, total_row FROM tables "
-                    "ORDER BY sheet, row_start"):
+            boxes: dict[str, list[tuple]] = {}   # where each sheet's tables are, to leave their cells out of its labels
+            for tid, tname, sheet, hdr, r1, r2, c1, c2, total in con.execute(
+                    "SELECT table_id, name, sheet, header_row, row_start, row_end, col_start, col_end, total_row "
+                    "FROM tables ORDER BY sheet, row_start"):
                 top = hdr if hdr else r1
+                boxes.setdefault(sheet, []).append((top, r2, c1, c2))
+                cols = headings.get(tid, [])
+                first = (self._first_rows(con, db, sheet, r1, min(r2, r1 + MAP_SAMPLE_ROWS - 1), c1, c2)
+                         if len(tables.get(sheet, [])) < MAP_SAMPLE_TABLES else [])
                 tables.setdefault(sheet, []).append(
                     {"name": tname, "range": f"{num_to_col(c1)}{top}:{num_to_col(c2)}{r2}",
-                     **({"header_row": hdr} if hdr else {}), **({"total_row": total} if total else {})})
+                     **({"header_row": hdr} if hdr else {}), **({"total_row": total} if total else {}),
+                     **({"columns": cols[:MAP_COLUMNS] + (["…"] if len(cols) > MAP_COLUMNS else [])} if cols else {}),
+                     **({"first_rows": first} if first else {})})
             stats = {s: (r1, c1, r2, c2, n, nf) for s, r1, c1, r2, c2, n, nf in con.execute(
                 "SELECT sheet, MIN(row), MIN(col), MAX(row), MAX(col), COUNT(*), COUNT(formula) FROM cells "
                 "GROUP BY sheet")}
+            order = self._sheets(con)
+            budget = max(MAP_LABEL_CHARS, min(MAP_SHEET_CHARS, MAP_TEXT_BUDGET // max(1, len(stats))))
             rows, sheets = [], []
-            for s in self._sheets(con):
+            for s in order:
                 if s not in stats:
                     rows.append([s, "", 0, 0, 0, 0])
                     sheets.append({"sheet": s, "empty": True})
@@ -319,15 +398,145 @@ class WorkbookTools:
                 r1, c1, r2, c2, n, nf = stats[s]
                 used = f"{num_to_col(c1)}{r1}:{num_to_col(c2)}{r2}"
                 rows.append([s, used, n, nf, len(tables.get(s, [])), issues.get(s, 0)])
+                labels = self._labels(con, db, s, boxes.get(s, []), budget)
                 sheets.append({"sheet": s, "used_range": used, "cells": n, "formulas": nf,
+                               **({"labels": labels} if labels else {}),
                                "tables": tables.get(s, [])[:12], "issues": issues.get(s, 0)})
+            links = self._links(con)
             view = {"workbook": f"{name} ({wid})", "sheets": sheets,
+                    **({"links": links} if links else {}),
                     "labelled_inputs": con.execute("SELECT COUNT(*) FROM params").fetchone()[0],
                     "issues_by_severity": dict(con.execute("SELECT severity, COUNT(*) FROM issues GROUP BY severity"))}
+            _fit(view)
             return self._kept(self._view_id(), ["sheet", "used_range", "cells", "formulas", "tables", "issues"], rows,
                               view, [], (wid, name))
         finally:
             con.close()
+
+    def _labels(self, con, db: Path, sheet: str, boxes: list[tuple], budget: int) -> list[str]:
+        """What a sheet says outside its tables, in reading order: titles, notes and labelled figures ("WTI 16.5",
+        "Date: 2001-11-14"), each text once (one repeated down a column is counted: "NOT COVERED (x120)"), at most
+        `budget` characters in all."""
+        def boxed(r, c):
+            return any(top <= r <= bottom and left <= c <= right for top, bottom, left, right in boxes)
+
+        count: dict[str, int] = {}
+        found: list[tuple] = []
+        for row, col, value in con.execute(
+                "SELECT row, col, value FROM cells WHERE sheet = ? AND vtype = 'text' AND formula IS NULL "
+                "ORDER BY row, col LIMIT ?", (sheet, MAP_SCAN_LABELS)):
+            if boxed(row, col):
+                continue
+            text = _label(_value(value, None, None), MAP_LABEL_CHARS)
+            if not text:
+                continue
+            if text not in count:
+                found.append((row, col, text))
+            count[text] = count.get(text, 0) + 1
+        # the figure to the right of each label: "WTI" 16.5, "Date:" 2001-11-14
+        beside: dict[tuple, tuple] = {}
+        keys = sorted({r * 100_000 + c + 1 for r, c, _ in found})
+        for i in range(0, len(keys), 900):
+            chunk = keys[i:i + 900]
+            for row, col, value, cached, formula in con.execute(
+                    "SELECT row, col, value, cached, formula FROM cells WHERE sheet = ? AND vtype != 'text' AND "
+                    f"row * 100000 + col IN ({','.join('?' * len(chunk))})", (sheet, *chunk)):
+                v = self._val(db, sheet, row, col, value, cached, formula)
+                if v is not None and v != "":
+                    beside[(row, col - 1)] = v
+        # a list of names down a column or along a row (the row and column headings of a pivot table, codes) is one
+        # item, so the titles and notes after it still fit; a label with a figure beside it is never folded in
+        runs, taken = [], {i for i, (r, c, _) in enumerate(found) if (r, c) in beside}
+        labelled = set(taken)
+        for axis in (1, 0):  # down a column, then along a row
+            lines: dict[int, list[int]] = {}
+            for i, cell in enumerate(found):
+                if i not in taken:
+                    lines.setdefault(cell[axis], []).append(i)
+            for idx in lines.values():
+                run = idx[:1]
+                for i in idx[1:] + [None]:
+                    if i is not None and found[i][1 - axis] - found[run[-1]][1 - axis] <= 2:
+                        run.append(i)
+                        continue
+                    if len(run) >= MAP_RUN:
+                        (r1, c1, _), (r2, c2, _) = found[run[0]], found[run[-1]]
+                        names = ", ".join(found[j][2] for j in run[:3])
+                        runs.append((r1, c1, f"{num_to_col(c1)}{r1}:{num_to_col(c2)}{r2}: {names}, … "
+                                             f"({len(run)} labels)"))
+                        taken.update(run)
+                    run = [i] if i is not None else []
+        items = sorted([(r, c, t, False) for r, c, t in runs] +
+                       [(r, c, t, True) for i, (r, c, t) in enumerate(found) if i not in taken or i in labelled])
+        out, size = [], 0
+        for row, col, text, single in items:
+            if len(out) == MAP_LABELS:
+                out.append("…")
+                break
+            if not single:
+                item = text
+                if out and size + len(item) > budget:
+                    out.append("…")
+                    break
+                out.append(item)
+                size += len(item) + 3
+                continue
+            if count[text] > 1:  # a label used again and again: the figure beside one of them would mislead
+                item = f"{text} (x{count[text]})"
+                if out and size + len(item) > budget:
+                    out.append("…")
+                    break
+                out.append(item)
+                size += len(item) + 3
+                continue
+            item = text
+            v = beside.get((row, col))
+            if isinstance(v, str):  # a date
+                item += " " + _label(v, 24)
+            elif v is not None:
+                item += " " + shown(v)
+            if out and size + len(item) > budget:
+                out.append("…")
+                break
+            out.append(item)
+            size += len(item) + 3
+        return out
+
+    def _first_rows(self, con, db: Path, sheet: str, r1: int, r2: int, c1: int, c2: int) -> list[str]:
+        """A table's first rows as their values, "WTI | 16.5", each cut to MAP_SAMPLE_CHARS: what the table holds."""
+        rows: dict[int, list[str]] = {}
+        for row, col, value, cached, formula in con.execute(
+                "SELECT row, col, value, cached, formula FROM cells WHERE sheet = ? AND row BETWEEN ? AND ? "
+                "AND col BETWEEN ? AND ? ORDER BY row, col", (sheet, r1, r2, c1, c2)):
+            v = self._val(db, sheet, row, col, value, cached, formula)
+            if v is None or v == "":
+                continue
+            text = _label(v, MAP_HEADING_CHARS) if isinstance(v, str) else shown(v)
+            rows.setdefault(row, []).append(text)
+        return [_label(" | ".join(cells), MAP_SAMPLE_CHARS) for _, cells in sorted(rows.items())]
+
+    @staticmethod
+    def _links(con) -> dict:
+        """How the sheets use each other: the lookups (VLOOKUP, INDEX/MATCH, …) counted by the sheet they are on and
+        the range they look in, and the formulas that read another sheet, counted by pair of sheets."""
+        groups: dict[tuple, list] = {}
+        for cell_id, function, key_range, return_range in con.execute(
+                "SELECT cell_id, function, key_range, return_range FROM relations ORDER BY relation_id"):
+            g = groups.setdefault((_position(cell_id)[0], function or "", key_range or "", return_range or ""),
+                                  [0, cell_id])
+            g[0] += 1
+        lookups = [{"on": sheet, "function": fn, **({"looks_up": key} if key else {}),
+                    **({"returns": ret} if ret else {}), "cells": n, "first": first}
+                   for (sheet, fn, key, ret), (n, first) in sorted(groups.items(), key=lambda g: -g[1][0])]
+        reads = [{"sheet": dst, "reads_from": src, "cells": n} for dst, src, n in con.execute(
+            "SELECT d.sheet, COALESCE(c.sheet, r.sheet) AS src, COUNT(DISTINCT e.dst_cell) AS n FROM edges e "
+            "JOIN cells d ON d.cell_id = e.dst_cell "
+            "LEFT JOIN cells c ON e.src_kind = 'cell' AND c.cell_id = e.src_id "
+            "LEFT JOIN ranges r ON e.src_kind = 'range' AND r.range_id = e.src_id "
+            "GROUP BY d.sheet, src HAVING src IS NOT NULL AND src != d.sheet ORDER BY n DESC LIMIT ?",
+            (MAP_LINKS,))]
+        return {**({"lookups": lookups[:MAP_LINKS]} if lookups else {}),
+                **({"reads_other_sheets": reads} if reads else {})}
 
     def read_range(self, which, rng, sheet=None) -> dict:
         wid, name, db = self._book(which)
