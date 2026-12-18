@@ -6,7 +6,7 @@ Five figures in the main README are drawn by the pages in this folder and render
 |---|---|---|
 | `docs/images/agent-environment.png` | `agent-environment.html` | 1280 × 940 |
 | `docs/images/agent-loop.png` | `agent-loop.html` | 1280 × 784 |
-| `docs/images/how-it-works.png` | `how-it-works.html` | 1280 × 646 |
+| `docs/images/how-it-works.png` | `how-it-works.html` | 1280 × 800 |
 | `docs/images/results.png` | `results.html` | 1280 wide; the height follows the data (462 with one group of bars) |
 | `docs/images/intel-arc.png` | `intel-arc.html` | 1280 × 612 |
 
