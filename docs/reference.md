@@ -20,8 +20,9 @@
 ## MCP server
 
 `sheetir mcp` gives any [Model Context Protocol](https://modelcontextprotocol.io) client (Claude Desktop, Claude
-Code, an IDE agent) the tools the built-in chat agent has, over the workbooks in a data directory that `sheetir serve`
-has already parsed (`sheetir/mcp_server.py`). It needs the `mcp` package, which SheetTwin itself does not depend on:
+Code, an IDE agent) tools over the workbooks in a data directory that `sheetir serve` has already parsed
+(`sheetir/mcp_server.py`): the clean tables, the audit's issues, cell traces and the twin's what-if. The chat
+agent's sandbox and its proposals are not served. It needs the `mcp` package, which SheetTwin itself does not depend on:
 `pip install mcp`.
 
 ```bash

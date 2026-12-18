@@ -6,6 +6,8 @@
     run_sql(sql)                                 a guarded read-only query; the result is kept under a result_id
     make_chart(result_id, type, x, y, title)     a chart of a kept result: bar | line | pie | scatter
     model_cells / what_if / sensitivity / goal_seek / propose_correction   the twin's tools (whatif_tools.py), when given
+    workbook_map / find_cells / read_range / trace_cell / list_issues / sandbox_edit
+                                                 the workbook itself (workbook_tools.py), when given
     final_answer(answer, result_ids, chart_id)   handled by the loop
 
 Hints after a query (§7.3.2): the right column names when one is unknown; the values a column really holds when a
@@ -30,6 +32,7 @@ from ..dataset import is_dataset_card
 from .sql_guard import SQLRejected, check_sql, run_sql
 
 CHART_TYPES = ("bar", "line", "pie", "scatter")
+WORKBOOK_TOOLS = ("workbook_map", "find_cells", "read_range", "trace_cell", "list_issues", "sandbox_edit")
 DATASET_MAX_ROWS = 1000  # a result over a dataset keeps this many rows: one per layer of a 250-layer part, and more
 
 
@@ -60,10 +63,11 @@ def _extremes(data: list[dict], x: str, y: str) -> dict | None:
 
 
 class Toolbox:
-    def __init__(self, catalog, settings: Settings | None = None, whatif=None, edits=None):
+    def __init__(self, catalog, settings: Settings | None = None, whatif=None, edits=None, workbook=None):
         self.cat = catalog
         self.whatif = whatif  # WhatIfTools, or None: the what-if tools are not offered
         self.edits = edits    # DatasetTools (dataset_tools.py), or None: a dataset's values cannot be corrected here
+        self.workbook = workbook  # WorkbookTools (workbook_tools.py), or None: the agent sees the tables only
         self.s = settings or get_settings()
         self._con = None
         self.results: dict[str, dict] = {}
@@ -99,6 +103,8 @@ class Toolbox:
                 return self._whatif(tool, args)
             if tool in ("find_values", "propose_value_change"):
                 return self._edits(tool, args)
+            if tool in WORKBOOK_TOOLS:
+                return self._workbook(tool, args)
             return {"error": f"unknown tool {tool!r}"}
         except Exception as e:  # noqa: BLE001 - the model gets the error, the loop goes on
             return {"error": f"{type(e).__name__}: {e}"[:400]}
@@ -120,6 +126,17 @@ class Toolbox:
             return res
         self.results[res["result_id"]] = jsonable(res)
         return jsonable({k: v for k, v in res.items() if k not in ("sql", "tables", "dataset")})
+
+    def _workbook(self, tool: str, args: dict) -> dict:
+        if self.workbook is None:
+            return {"error": f"{tool} is not available here: this question has no workbook to open"}
+        res = self.workbook.dispatch(tool, args)
+        if "result_id" not in res:
+            return res
+        view = jsonable(res.pop("view"))  # what the model reads; the rows are kept for the answer
+        # both are sources for the number check: a count or an explanation is in the view, not in the rows
+        self.results[res["result_id"]] = {**jsonable(res), "seen": json.dumps(view, ensure_ascii=False, default=str)}
+        return {"result_id": res["result_id"], **view}
 
     # ---- search_catalog / describe_table -----------------------------------------------------------------------------
 

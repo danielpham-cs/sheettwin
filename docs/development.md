@@ -51,7 +51,8 @@ SheetTwin/
 │   ├── detect/        TableSpec from the IR; language-model fallback for unsure tables (region encoding, validation)
 │   ├── clean/         headers, identifiers, types, units, total/subtotal/note rows -> one clean table
 │   ├── catalog/       DuckDB store, families, relations, cards, search index, CatalogHandle
-│   ├── agent/         query agent: protocol, SQL guard, tools and hints, what-if tools, prompts, loop, provenance
+│   ├── agent/         the agent: protocol, SQL guard, tools and hints, workbook environment (cells, traces, issues,
+│   │                  sandbox), what-if tools, prompts, loop, provenance
 │   ├── cli.py         sample | build | trace | sql | twin | serve
 │   └── web/
 │       ├── app.py             FastAPI backend

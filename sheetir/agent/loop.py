@@ -3,10 +3,11 @@
     result = answer(question, catalog, llm, settings, lang="en", on_step=callback)
 
 Each step the model returns one AgentAction; SheetIR runs the tool and sends the result back. At final_answer SheetIR
-checks the answer before returning it (§7.5): every number in it must appear in a query result (or the question), and
-an answer with figures must cite a result. A failed check goes back to the model once; if it fails again the answer is
-returned with the unmatched numbers listed. The reply language is the question's (checked, one rewrite). When the steps
-run out, the answer says so honestly and shows the last query's result instead of a guess.
+checks the answer before returning it (§7.5): every number in it must appear in a query result (or the question), or
+be plain arithmetic on numbers that do, which SheetIR does again; and an answer with figures must cite a result. A
+failed check goes back to the model once; if it fails again the answer is returned with the unmatched numbers listed.
+The reply language is the question's (checked, one rewrite). When the steps run out, the answer says so honestly and
+shows the last query's result instead of a guess.
 """
 
 from __future__ import annotations
@@ -81,21 +82,25 @@ class _Answer(BaseModel):
 
 def answer(question: str, catalog, llm, settings: Settings | None = None, lang: str = "en",
            on_step: Callable[[Step], None] | None = None, context: str = "", whatif=None,
-           edits=None) -> AgentResult:
+           edits=None, workbook=None) -> AgentResult:
     """`context`: the project's instructions and documents, given after the rules. A number the answer takes from them
     counts as grounded, as one from the question does. `whatif`: the what-if tools (sheetir.agent.whatif_tools),
     whose results are cited like query results. `edits`: the tools to correct a dataset's values
-    (sheetir.agent.dataset_tools), offered only for a dataset."""
+    (sheetir.agent.dataset_tools), offered only for a dataset. `workbook`: the workbook environment
+    (sheetir.agent.workbook_tools): cells, formulas, traces, the audit's issues and a sandbox; what it returns is
+    cited and checked like a query result."""
     s = settings or get_settings()
     datasets = datasets_prompt(catalog.cards)
     # what the answer's numbers may come from, besides results: the question, the project's documents, and what
     # SheetIR itself says of a dataset (its row count, the share of zeros in a warning)
-    asked = "\n".join(x for x in (question, context, datasets) if x)
+    asked = "\n".join(x for x in (question, context, datasets, _names(catalog, whatif, workbook)) if x)
     t_start = time.perf_counter()
     lang = question_language(question, lang)
-    tools = Toolbox(catalog, s, whatif, edits)
+    if workbook is not None:
+        workbook.lang = lang
+    tools = Toolbox(catalog, s, whatif, edits, workbook)
     messages = [{"role": "system", "content": system_prompt(catalog.summary(), lang, s.agent.max_rows_to_llm, context,
-                                                            "\n\n".join(x.prompt() for x in (whatif, edits)
+                                                            "\n\n".join(x.prompt() for x in (workbook, whatif, edits)
                                                                         if x is not None),
                                                             datasets)},
                 {"role": "user", "content": f"Question: {question}"}]
@@ -114,7 +119,7 @@ def answer(question: str, catalog, llm, settings: Settings | None = None, lang: 
                 break
             messages.append({"role": "assistant", "content": action.model_dump_json()})
             if action.tool == "final_answer":
-                text = str(action.args.get("answer") or "").strip()
+                text = _without_ids(str(action.args.get("answer") or "").strip(), tools)
                 rids = [r for r in (action.args.get("result_ids") or []) if r in tools.results]
                 # each kind of problem goes back to the model once: a fix of the numbers must not use up the
                 # chance to fix the grouping
@@ -178,10 +183,36 @@ def answer(question: str, catalog, llm, settings: Settings | None = None, lang: 
     return _result(text, lang, used, chart, catalog, steps, missing, None, llm, tools, t_start)
 
 
+def _names(catalog, *tools) -> str:
+    """The names an answer may write that have digits in them: the workbooks' file names and their sheets
+    ("NHI_113-12.ods", sheet "11312"). A name is not a figure, so its digits are not numbers to check."""
+    names = {str(s.get(k)) for c in catalog.cards for s in c.sources for k in ("sheet", "workbook") if s.get(k)}
+    for t in tools:
+        names |= {str(b[1]) for b in getattr(t, "workbooks", None) or [] if len(b) > 1}
+    return " ".join(sorted(names))
+
+
 def _ungrounded(question: str, text: str, tools: Toolbox) -> list[str]:
-    sources = [question] + [json.dumps(r["rows"], default=str) for r in tools.results.values()]
+    sources = [question] + [json.dumps(r["rows"], default=str) for r in tools.results.values()] \
+        + [r["seen"] for r in tools.results.values() if r.get("seen")]
     extra = tuple(float(r["row_count"]) for r in tools.results.values())
-    return ungrounded_numbers(text, sources, extra)
+    # plain arithmetic on figures the answer quotes from results is done again and accepted (a SUM formula explained
+    # as "9,042 + 1 = 9,043"); a sum that does not add up is reported like any other number
+    return ungrounded_numbers(text, sources, extra, derived=True)
+
+
+_ID_WORDS = "see|from|per|in|sources?|results?|result_ids?|ids?|結果|结果|來源|来源|參見|参见|見|见"
+
+
+def _without_ids(text: str, tools: Toolbox) -> str:
+    """The answer without the ids of the results it rests on, "(result x1)" or "(r1, v2)": the reader does not see
+    those. The history's ids stay (scenario S3, proposal C2): the user can look them up."""
+    ids = [re.escape(k) for k in [*tools.results, *tools.charts] if re.fullmatch(r"[a-z]\d+", k)]
+    if not ids:
+        return text
+    one = "`?(?:" + "|".join(ids) + ")`?"
+    note = rf"[ \t]*[(（](?:(?i:{_ID_WORDS})[:：\s]*)*{one}(?:\s*(?:,|、|&|(?i:and)|和|及)\s*{one})*[)）]"
+    return re.sub(note, "", text)
 
 
 def _methods(catalog, used: list[dict]) -> list[dict]:

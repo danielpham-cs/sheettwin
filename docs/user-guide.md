@@ -29,12 +29,16 @@ another version: the cells added, removed or changed.
 ## Chat
 
 Ask about the workbook in plain language: what it does, its tables and parameters, its data (*which products use
-CU?*, *total steel use?*, *chart margin by product*), its issues, or what happens if an input changes. A message that
-is only a cell id such as `Quote!J13` gets a card with its formula, group, issues and calculation chain.
+CU?*, *total steel use?*, *chart margin by product*), how a number is calculated, its issues, what happens if an
+input changes, or what a fix would change (*try the fix and tell me what changes*). A message that is only a cell id
+such as `Quote!J13` gets a card with its formula, group, issues and calculation chain.
 
-With a [language model](chat.md) configured, a reply shows the model, whether every number in it was checked against
-the data, its sources (sheets and ranges), the analysis steps and SQL it ran, and a chart when asked. Cell ids in a
-reply are links. Without a model, built-in rules answer, and a reply from the rules after a model failure says so.
+With a [language model](chat.md) configured, an agent answers: it looks at cells and formulas, queries the tables,
+reads the audit and tries changes in a sandbox. A reply shows the model, whether every number in it was checked
+against what the agent read, its sources (sheets, ranges and cells), the steps it took with the tool each one used,
+what it tried in the sandbox (the cells typed into, before and after), and a chart when asked. Asked to fix
+something, it records a proposal for you to approve under **History & corrections**; it cannot change the data
+itself. Cell ids in a reply are links. Without a model, built-in rules answer, and a reply from the rules after a model failure says so.
 
 Conversations are kept per project on the server, listed beside the chat with a search box. **Context** opens the
 project's instructions and documents for the model (terms, units, business rules). When a question defines a term

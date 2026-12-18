@@ -45,9 +45,10 @@ from ..dataset import DatasetError
 from ..agent.loop import answer as agent_answer
 from ..agent.tools import jsonable
 from ..agent.whatif_tools import WhatIfTools
+from ..agent.workbook_tools import WorkbookTools
 from ..build import build_ir
 from ..catalog.store import CATALOG_FILE, CatalogHandle, build_catalog
-from ..config import is_local_url
+from ..config import get_settings, is_local_url
 from ..history import History
 from ..issue_view import GridBuilder, twin_values
 from ..convert import SUFFIXES
@@ -1313,6 +1314,19 @@ def _whatif_tools(pid: str | None, wids: list[str], question: str) -> WhatIfTool
     return WhatIfTools(books, History(projects.folder(data_dir(), pid)), history_who(None), question)
 
 
+def _workbook_tools(wids: list[str]) -> WorkbookTools | None:
+    """The agent's workbook environment over the parsed workbooks `wids` (the one in view first): their cells,
+    formulas, traces and issues, and a sandbox. None when the setting is off or none of them is a parsed workbook."""
+    if not get_settings().agent.environment:
+        return None
+    books = []
+    for wid in dict.fromkeys(wids):
+        db = data_dir() / wid / "ir.db"
+        if _ID_RE.match(wid) and db.exists():
+            books.append((wid, provenance.read(db.parent)["name"], db))
+    return WorkbookTools(books) if books else None
+
+
 def _dataset_tools(pid: str | None, catalog, question: str):
     """The tools to correct the values of the datasets in `catalog` (agent/dataset_tools.py), recording in the history
     of project `pid` (by default the first project that holds the first dataset); None when it holds no dataset."""
@@ -1334,8 +1348,9 @@ def _dataset_tools(pid: str | None, catalog, question: str):
 
 
 def _agent_reply(question: str, catalog, llm, lang: str, on_step, context: str = "", whatif=None,
-                 edits=None) -> dict:
-    r = agent_answer(question, catalog, llm, lang=lang, on_step=on_step, context=context, whatif=whatif, edits=edits)
+                 edits=None, workbook=None) -> dict:
+    r = agent_answer(question, catalog, llm, lang=lang, on_step=on_step, context=context, whatif=whatif, edits=edits,
+                     workbook=workbook)
     last_sql = next((x["sql"] for x in reversed(r.results) if x.get("sql")), None)
     records = (whatif.records if whatif is not None else []) + (edits.records if edits is not None else [])
     return jsonable({"records": records,
@@ -1347,10 +1362,12 @@ def _agent_reply(question: str, catalog, llm, lang: str, on_step, context: str =
 
 def _chat(wid: str, req: ChatRequest, on_step=None, route: str | None = None, context: str = "",
           pid: str | None = None) -> dict:
-    """Bare cell ids get the rule-based cell card; with no model, the rules answer. With a model, questions about the
-    data go to the agent over the catalog (sheetir.agent), questions about structure and issues to the IR-grounded
-    Q&A (sheetir.understand.ask). If the model path fails, the rules answer and `fallback` says why. `route`: the
-    question's route when the caller already knows it."""
+    """Bare cell ids get the rule-based cell card; with no model, the rules answer. With a model, the agent answers
+    (sheetir.agent): over the catalog's tables and, with agent.environment on, over the workbook itself (cells,
+    formulas, traces, issues, a sandbox), so questions about structure and issues go to it too. Those fall back to
+    the IR-grounded Q&A (sheetir.understand.ask) when the agent cannot finish, or the setting is off. If the model
+    path fails, the rules answer and `fallback` says why. `route`: the question's route when the caller already
+    knows it."""
     if _is_dataset(wid):
         return _dataset_chat(wid, req, on_step, context, pid)
     con = _connect(wid)
@@ -1361,9 +1378,14 @@ def _chat(wid: str, req: ChatRequest, on_step=None, route: str | None = None, co
         h = _catalog(wid)
         if route is None:
             route = _route(req.message, llm, h) if h is not None and h.cards else "ir"
-        if route in ("data", "what_if") and h is not None and h.cards:
-            return _agent_reply(req.message, h, llm, req.lang, on_step, context,
-                                _whatif_tools(pid, [wid], req.message))
+        env = _workbook_tools([wid])
+        if h is not None and h.cards and (route in ("data", "what_if") or (
+                env is not None and route in ("structure", "issues"))):
+            reply = _agent_reply(req.message, h, llm, req.lang, on_step, context,
+                                 _whatif_tools(pid, [wid], req.message), workbook=env)
+            if route in ("data", "what_if") or not reply.get("stopped"):
+                return reply
+            # the agent could not finish a question about structure or issues: the one-shot answer from the IR
         r = ask(con, req.message, llm, req.lang, project_context=context)
     except Exception as e:  # any failure of the model path: the user still gets an answer, and the reason
         log.exception("LLM chat failed; answering with the rules")
@@ -1489,7 +1511,7 @@ def _project_answer(pid: str, req: ProjectChatRequest, on_step, context: str) ->
         if route in ("data", "what_if") or focus is None:
             wids = ([focus] if focus else []) + [m[0] for m in members]
             return _agent_reply(req.message, cat, llm, req.lang, on_step, context, _whatif_tools(pid, wids, req.message),
-                                _dataset_tools(pid, cat, req.message))
+                                _dataset_tools(pid, cat, req.message), workbook=_workbook_tools(wids))
     except Exception as e:  # noqa: BLE001 - as in _chat: the file in view still gets an answer, and the reason
         log.exception("project agent failed; answering about the workbook in view")
         if focus is None:

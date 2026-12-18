@@ -1,16 +1,26 @@
 # SheetTwin
 
-**SheetTwin finds the mistakes hiding in business spreadsheets, explains how every number is calculated, and turns
-the workbook into a verified Python model you can ask questions of and run what-if scenarios on, without ever
-changing the original file.**
+**SheetTwin is an AI agent for Excel workbooks that runs on your own machine. It finds the mistakes hiding in a
+business spreadsheet, explains how every number is calculated, tries a fix before anyone changes anything, and
+answers questions with numbers that are checked, without ever changing the original file.**
 
-An **AI agent** on a local language model works on the workbook for you: it finds the right tables, writes queries,
-runs what-if on the verified model, draws charts and proposes corrections, and every number it gives is checked
-against the data before you see it ([the AI stack](#the-ai-stack)).
+A language model alone cannot be trusted with a workbook. Pasted in as text, the workbook shows its values but not
+its formulas, the model cannot recalculate it, and it will state a number it never read. So SheetTwin does not hand
+the model the file. It gives a local model a **working environment** built from the workbook:
 
-It runs on your own machine. A language model is optional, and with a local one no data leaves the machine. Our
-reference setup serves a 35B open-weight model on two Intel Arc Pro B70 cards, next to the app
-([details](#running-on-intel-arc-pro-b70)).
+- the workbook as Excel has it: every cell, its formula, and the cells it is calculated from;
+- its tables, cleaned, to query in SQL;
+- an audit of its mistakes, found by rules, with the edit that fixes each one where there is one;
+- a Python twin of its formulas, verified against Excel, to recalculate with;
+- a sandbox to type a change into and see every cell that follows, with nothing saved.
+
+The model decides what to look at and what to try. SheetTwin runs each step, checks every number in the answer
+against what the tools returned, and records a change to the data only as a proposal that a person approves
+([the agent and its environment](#the-agent-and-its-environment)).
+
+Everything runs on your own machine, and with a local model no data leaves it. Our reference setup serves a 35B
+open-weight model on two Intel Arc Pro B70 cards, next to the app ([details](#running-on-intel-arc-pro-b70)). The
+audit, the twin and the what-if work without any language model.
 
 ## Why
 
@@ -21,11 +31,74 @@ Spreadsheets drive quotes, budgets and decisions, yet nobody checks them the way
 - **Constants hide in formulas.** A markup of `1.15` is hard-coded in 19 formulas instead of one input cell.
 - **Nobody knows how it works.** After a handover, how the final number is calculated is anyone's guess.
 
-## What it does
+## The agent and its environment
 
-All screenshots use the sample workbook that comes with SheetTwin (a quotation with planted mistakes).
+One agent works in a loop: at each step the model picks one tool, SheetTwin runs it and returns the result, and the
+model goes on from there until it can answer (`sheetir/agent/`).
 
-### 1. Finds the errors, and explains them in plain language
+```mermaid
+flowchart LR
+    U["Question"] --> AG["Agent loop<br/>one tool call per step"]
+    AG <--> M["Local LLM<br/>Qwen3.6-35B-A3B FP8<br/>vLLM on 2× Arc Pro B70"]
+    AG <--> L["Look<br/>workbook_map · find_cells<br/>read_range · trace_cell"]
+    AG <--> Q["Query<br/>search_catalog · describe_table<br/>run_sql · make_chart"]
+    AG <--> A["Audit<br/>list_issues"]
+    AG <--> T["Try<br/>sandbox_edit · what_if<br/>sensitivity · goal_seek"]
+    AG --> P["Propose<br/>propose_correction"]
+    P -. "pending" .-> H["A person approves:<br/>a new version of the file"]
+    AG --> G["Checks<br/>every number traced<br/>to a tool result"]
+    G --> ANS["Answer<br/>with its sources"]
+```
+
+| The agent can | Tools | What SheetTwin does |
+|---|---|---|
+| **See where things are** | `workbook_map` | Lists the sheets with their used range, the tables on them and the issues counted |
+| **Find a cell from words** | `find_cells` | Searches labels and cell names; a cell inside a table is found by its row's label and its column's heading |
+| **Read cells** | `read_range` | Returns each cell of a range with its value and, for a formula cell, its formula |
+| **Follow a calculation** | `trace_cell` | Walks the cells a cell is calculated from, or the cells calculated from it, level by level |
+| **Query the data** | `search_catalog`, `describe_table`, `run_sql`, `make_chart` | Runs guarded, read-only SQL on the workbook's clean tables |
+| **Review the audit** | `list_issues` | Returns what the rules found, the likeliest mistakes explained, each with the cell's contents and the edit that fixes it |
+| **Try a change** | `sandbox_edit` | Types values or formulas into a scratch copy and recomputes it with the verified twin: every cell that changes, before and after. Nothing is saved |
+| **Ask what-if** | `model_cells`, `what_if`, `sensitivity`, `goal_seek` | Recomputes the twin with inputs changed, ranks the inputs that move a result, finds the input that reaches a target |
+| **Change the data** | `propose_correction` | Records a pending proposal with the old and new contents. Only a person can approve it |
+
+**What a run looks like.** One of our test questions, on a published income statement, with the model named above:
+
+```text
+Question      Is the 2009 net total sales total calculated correctly? If not, try the fix and tell me what changes.
+
+find_cells    finds the cell from the row's label and the column's heading: 'Consolidated IS'!BO9 = 83,730
+trace_cell    its own formula is =SUM(BK9:BN9)-1, which reads the four quarters
+sandbox_edit  types =SUM(BK9:BN9) into a scratch copy: BO9 goes from 83,730 to 83,731, no other cell changes
+final_answer  the total subtracts 1 from the sum of its quarters; as a plain sum it is 83,731
+```
+
+The file is as it was. Asked to fix it instead, the agent records a proposal, which becomes a new version of the
+file only when a person approves it.
+
+**What keeps the answers honest:**
+
+- **Numbers are checked.** Every number in an answer must appear in a tool result (a query, cells that were read,
+  an issue, a what-if or sandbox run), in the question, or in the project's documents. Plain arithmetic on such
+  numbers is done again by SheetTwin and accepted only if it adds up. An answer that fails goes back to the model
+  once; if it fails again, it is shown with the unmatched numbers listed.
+- **Mistakes come from rules.** The audit involves no language model, so the same file always gives the same
+  findings. The model words them, and it is given the fix as exact cell contents so it does not retype formulas.
+- **The model cannot change the data.** The sandbox lives in memory. A proposal waits in the history, and there is
+  no tool to approve one.
+- **SQL is guarded.** One `SELECT`, the catalog's tables only, on a read-only connection with a timeout.
+- **It says when it could not finish.** After 10 steps without an answer it says so and shows the last result
+  instead of guessing.
+
+The environment is on by default; `agent.environment: false` in `config/settings.yaml` gives the agent the tables
+and the what-if tools only. More: [chat and the agent](docs/chat.md#the-workbook-environment).
+
+## What is on screen
+
+Everything the agent works with is also on screen, for a person to check. All screenshots use the sample workbook
+that comes with SheetTwin (a quotation with planted mistakes).
+
+### 1. The errors, explained in plain language
 
 Inconsistent formulas, typed-over values, totals that stop short of the data, broken references and 15 more kinds.
 Each issue is shown in place, next to the cells it should match, with a fix you can preview and apply as a new
@@ -33,27 +106,27 @@ version.
 
 ![Issues page: Quote!G17 holds a typed-in 3,250 where its column calculates hours × labor rate, and Quote!I13 uses markup 1.12 where the other 19 rows use 1.15](docs/images/issues.png)
 
-### 2. Shows how the workbook is built
+### 2. How the workbook is built
 
 Tables, parameters and outputs are detected, and every cell gets a name: `Quote!J13` is
 `quote["Cover plate"].margin`. Click any cell to see its formula and everything it is calculated from.
 
 ![Sheet structure: the quote table tinted, and cell J13 selected with its formula, calculation group and the 21 cells it depends on](docs/images/structure.png)
 
-### 3. Draws the data flow
+### 3. The data flow
 
 A filled-down column is one node, so even a large workbook stays readable. Nodes with issues are flagged.
 
 ![Dependency graph of the sample: parameters and data columns on the left flow through formula groups to the outputs on the right](docs/images/graph.png)
 
-### 4. Answers questions, with checked numbers
+### 4. The chat, with checked numbers
 
-Ask in plain language. For questions about the data, SheetTwin runs the SQL itself, checks every number in the reply
-against the result, and lists its sources.
+Ask in plain language. The reply comes with the steps the agent took, the sheets and cells it read, what it tried in
+the sandbox, and a mark saying whether every number was checked.
 
 ![Chat: asked which products have a margin below 18%, it lists four in a table and draws the margin of every product as a bar chart, marked "every number checked against the data"](docs/images/chat.png)
 
-### 5. Recomputes the workbook as a verified Python twin
+### 5. The workbook recomputed as a verified Python twin
 
 The formulas are translated into Python and checked against Excel's saved values (V1) and an independent engine on
 random inputs (V2). Then try a scenario: what if copper costs 20% more? Each result says how far it can be trusted.
@@ -65,7 +138,7 @@ target.
 
 ![Sensitivity: a tornado chart of the inputs that move the total margin most, freight per unit first](docs/images/sensitivity.png)
 
-### 6. Keeps a history you can trust
+### 6. A history you can trust
 
 Every analysis and every change is recorded. Changes to the data are proposed first, and become a new version of the
 file only when a person approves them.
@@ -80,10 +153,9 @@ flowchart LR
     P --> DB[("ir.db<br/>SQLite")]
     DB --> A["Audit<br/>issues, fixes, report"]
     DB --> T["Python twin<br/>verified by V1 / V2"]
-    T --> W["What-if<br/>scenarios, sensitivity,<br/>goal seek + history"]
+    T --> W["What-if and sandbox<br/>scenarios, sensitivity,<br/>goal seek + history"]
     DB --> C["Catalog<br/>clean tables (DuckDB)"]
-    C --> Q["Chat agent<br/>guarded SQL,<br/>checked numbers"]
-    W --> Q
+    DB & A & W & C --> Q["Agent<br/>15 tools,<br/>checked numbers"]
     A & W & Q --> UI["Web app"]
 ```
 
@@ -94,11 +166,11 @@ flowchart LR
    always gives the same findings.
 3. **Twin.** Each formula group becomes one Python function. Before anything relies on the twin, it is compared with
    the values Excel saved (V1) and with pycel on random inputs (V2).
-4. **Ask.** A language model, if configured, writes the SQL and the wording. SheetTwin decides what an answer may rest
-   on, runs the query read-only, and checks every number in the reply.
+4. **Ask.** A language model, if configured, works as the agent: it chooses the tools and words the answer. SheetTwin
+   runs every tool read-only, decides what an answer may rest on, and checks every number in the reply.
 
 Details: [how SheetIR reads a workbook](docs/how-it-works.md) · [Python twin and history](docs/twin.md) ·
-[chat and the language model](docs/chat.md)
+[chat and the agent](docs/chat.md)
 
 ## The AI stack
 
@@ -107,30 +179,18 @@ recalculating), and the language model does what needs language (understanding t
 explaining the result). The model never works on the raw file: it works inside a model of the workbook that has
 already been checked.
 
-```mermaid
-flowchart LR
-    U["Question"] --> R["Router<br/>(LLM, structured output)"]
-    R --> AG["Agent loop<br/>one tool call per step"]
-    AG <--> TL["Tools<br/>search · describe · SQL · chart<br/>what-if · sensitivity · goal seek<br/>propose a correction"]
-    TL --> SL["Semantic layer<br/>clean tables, cards, units, relations"]
-    TL --> TW["Verified Python twin"]
-    AG --> GR["Guardrails<br/>every number checked,<br/>sources listed"]
-    GR --> H["Answer"]
-    TL -. "a proposed change" .-> HU["A person approves"]
-    AG <--> M["Local LLM<br/>Qwen3.6-35B-A3B FP8<br/>vLLM on 2× Arc Pro B70"]
-```
-
 | Layer | What SheetTwin uses |
 |---|---|
-| **Agent and tool use** | One agent in a tool-use loop (`sheetir/agent/`): each step is one JSON action, validated against a schema and sent back with the error when it does not fit. Tools: `search_catalog`, `describe_table`, `run_sql`, `make_chart`, `model_cells`, `what_if`, `sensitivity`, `goal_seek`, `propose_correction` |
-| **Grounding** | A question about data must come with a query that SheetTwin runs. Every number in the reply must appear in a query or what-if result; a reply that fails is rewritten once, then replaced by the query result or marked with the numbers that could not be checked. Answers list the sheets and ranges they read |
+| **Agent and tool use** | One agent in a tool-use loop (`sheetir/agent/`): each step is one JSON action, validated against a schema and sent back with the error when it does not fit. 15 tools: `workbook_map`, `find_cells`, `read_range`, `trace_cell`, `list_issues`, `sandbox_edit`, `search_catalog`, `describe_table`, `run_sql`, `make_chart`, `model_cells`, `what_if`, `sensitivity`, `goal_seek`, `propose_correction` |
+| **Environment** | The model acts on a parsed and checked model of the workbook, not on the file: cells and formulas, the dependency graph, the audit's issues with their fixes, and a sandbox that recomputes edits with the verified twin in memory ([above](#the-agent-and-its-environment)) |
+| **Grounding** | Every number in the reply must appear in a tool result, or be plain arithmetic on such numbers that SheetTwin does again. A reply that fails is rewritten once, then marked with the numbers that could not be checked. Answers list the sheets, ranges and cells they read |
 | **Guardrails** | SQL is parsed before it runs (one `SELECT`, catalog tables only, no file functions) on a read-only DuckDB connection with no external access and a timeout. A model endpoint outside the machine and the local network is refused by default |
 | **Semantic layer and context engineering** | The model is not given the file. It gets a catalog of clean tables with typed columns, units, relations and a card per table, hints inside tool results (the values a column really holds, a join that multiplies rows), the project's instructions and documents, and terms from the conversation that the user confirmed |
 | **Retrieval** | BM25 over the table cards and over passages of the project's documents, with local embeddings as an option |
 | **LLM-assisted table reading** | Regions the layout rules are unsure of are sent to the model as text; its answer is validated and kept only if it holds |
-| **Human in the loop** | The model can propose a change to the data but has no tool to approve one. A person approves it, and only then does it become a new version of the file |
+| **Human in the loop** | The model can try a change in the sandbox and propose it, but has no tool to approve one. A person approves it, and only then does it become a new version of the file |
 | **Model and serving** | Open weights: Qwen3.6-35B-A3B (mixture-of-experts) in FP8, served by vLLM for Intel XPU with tensor parallelism across two Arc Pro B70 cards ([below](#running-on-intel-arc-pro-b70)). Any OpenAI-compatible endpoint works (vLLM, llama.cpp, Ollama) |
-| **MCP** | `sheetir mcp` serves the same tools to any Model Context Protocol client, read-only ([reference](docs/reference.md#mcp-server)) |
+| **MCP** | `sheetir mcp` serves the tables, the audit, cell traces and the twin's what-if to any Model Context Protocol client, read-only ([reference](docs/reference.md#mcp-server)) |
 | **Classic ML** | Optional LightGBM classifiers trained on StatSheets recognize header rows (`--tables model`; hand-set weights are the default) |
 | **Evaluation** | The same model (`gpt-5.4-mini`) and 180 questions on generated workbooks, on three systems: workbook pasted into the prompt 38.3%, agent on raw sheets 73.3%, full pipeline 100%. With a local model (`qwen3:30b-a3b`, sample workbook), enforcing the checks takes grounded Q&A from 23/28 to 28/28 ([benchmarks](docs/benchmarks.md)) |
 
@@ -211,7 +271,7 @@ In the app, click **Add** and drop in an Excel file, or load the sample workbook
 On Windows without a global uv, or with Smart App Control on, see [setup](docs/setup.md): run commands as
 `python -m sheetir ...`. Common problems are in its [troubleshooting](docs/setup.md#troubleshooting) table.
 
-**Optional: a language model for the chat.** Copy `.env.example` to `.env` and point it at any OpenAI-compatible
+**Optional: a language model for the agent.** Copy `.env.example` to `.env` and point it at any OpenAI-compatible
 endpoint (Ollama, vLLM, llama.cpp, or a cloud API):
 
 ```bash
@@ -239,7 +299,7 @@ uv run sheetir twin   samples/quotation.xlsx -o model.py   # Python twin with V1
 | [Intel Arc deployment](deploy/intel-cloud/README.md) | Docker Compose with vLLM on two Arc Pro B70 cards, measured backends, single-card fallback |
 | [How it works](docs/how-it-works.md) | The four layers, table and relation detection, every issue kind, self-checks |
 | [Python twin](docs/twin.md) | Translation, V1 / V2, what-if, sensitivity, goal seek, history, corrections |
-| [Chat](docs/chat.md) | Model setup, grounded answers, the query agent and its catalog, projects and context |
+| [Chat and the agent](docs/chat.md) | Model setup, the agent's workbook environment and sandbox, grounded answers, the catalog, projects and context |
 | [Datasets](docs/datasets.md) | Folders of measurement CSV files: import, column names from a document, browsing rows, corrections, analysis and quality report |
 | [Reference](docs/reference.md) | Command line, HTTP API, storage layout, database schema, example SQL |
 | [Benchmarks](docs/benchmarks.md) | Every measured result, with how it was measured |
@@ -248,13 +308,15 @@ uv run sheetir twin   samples/quotation.xlsx -o model.py   # Python twin with V1
 ## Status
 
 A working prototype. It covers parsing, auditing, the verified twin, what-if with history and reviewed corrections,
-and the chat. Not done yet:
+and the agent with its workbook environment. Not done yet:
 
+- **A benchmark of the workbook environment.** The cell, trace, issue and sandbox tools are covered by tests and by
+  scripted questions on real workbooks, but have no measured benchmark yet.
+- **More evaluation on real files.** The data agent was measured on generated workbooks only, and the grounded Q&A
+  on the sample only.
 - **Plain-language specification** of the whole workbook, and names for groups and fields proposed by the language
   model (names are slugs from the labels today).
 - **Sharing a project between users** when each user has their own data.
-- **More evaluation on real files.** The chat's data agent was measured on generated workbooks only, and the
-  grounded Q&A on the sample only.
 
 Known limitations are listed at the end of [how it works](docs/how-it-works.md#known-limitations),
 [twin](docs/twin.md#known-limitations) and [chat](docs/chat.md#known-limitations).

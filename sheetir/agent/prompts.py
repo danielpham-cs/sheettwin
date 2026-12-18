@@ -51,7 +51,8 @@ Rules:
 
 RESULT_PREFIX = "Result of {tool}:\n"
 NUMBERS_NOT_FOUND = ("These numbers in your answer do not appear in any query result: {numbers}. Run a query that "
-                     "returns them (compute in SQL), or answer without them. Then call final_answer again.")
+                     "returns them (compute in SQL; arithmetic on figures you already have needs no table: "
+                     "SELECT 1777 + 1914), or answer without them. Then call final_answer again.")
 PER_GROUP_MISSING = ("The question asks for one value per {col} (it says \"{said}\"), but no query you ran returns "
                      "one row per {col}. Run one with GROUP BY {col} ORDER BY {col} that returns every {col} (not a "
                      "summary of them in a subquery), and one that sums the groups up (the figure "
