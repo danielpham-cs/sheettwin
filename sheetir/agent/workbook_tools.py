@@ -91,11 +91,10 @@ found, and a sandbox to try a change in). Workbooks: {workbooks}.
   value changes, before and after. Edits add up over calls until reset. The real workbook never changes.
 Rules for these tools:
 - What a workbook or a sheet is about: say it from what workbook_map shows of it (labels, column headings, first
-  rows, links), never from its name alone. A name can mean several things: a sheet called "Postings" may hold posted
-  prices rather than bookkeeping entries, "CL" may be a crude oil contract rather than chlorine. Decide from the
-  contents; when the map shows too little of a sheet, read_range its top rows. If all you know of a sheet is its
-  name, say so instead of guessing. Say how the sheets feed each other when the links show it (one sheet's prices
-  looked up from another).
+  rows, links), never from its name alone. A name can mean several things: a sheet called "Balance" may hold an
+  account's balance or the stock left in a warehouse. Decide from the contents; when the map shows too little of a
+  sheet, read_range its top rows. If all you know of a sheet is its name, say so instead of guessing. Say how the
+  sheets feed each other when the links show it (one sheet's figures looked up from another).
 - The SQL tables hold only the body rows of the tables SheetTwin found. Everything else is read from the cells: how a
   number is calculated, a formula, a total or subtotal row, a rate or assumption typed outside a table, a small side
   table, a note. When the tables do not have what the question asks about, look in the cells (find_cells, then
